@@ -130,10 +130,17 @@ export async function setMatchReport(id: string, input: MatchReportInput) {
   const found = await prisma.player.count({ where: { id: { in: playerIds } } });
   if (found !== playerIds.length) throw badRequest("One or more players don't exist");
 
-  await prisma.$transaction([
-    prisma.matchAppearance.deleteMany({ where: { matchId: id } }),
-    prisma.matchAppearance.createMany({ data: input.appearances.map((a) => ({ ...a, matchId: id })) }),
-    prisma.match.update({ where: { id }, data: { manOfTheMatchId: input.manOfTheMatchId } }),
-  ]);
+  await prisma.$transaction(async (tx) => {
+    if (playerIds.length) await tx.matchAppearance.deleteMany({ where: { matchId: id, playerId: { notIn: playerIds } } });
+    else await tx.matchAppearance.deleteMany({ where: { matchId: id } });
+    for (const appearance of input.appearances) {
+      await tx.matchAppearance.upsert({
+        where: { matchId_playerId: { matchId: id, playerId: appearance.playerId } },
+        create: { ...appearance, matchId: id },
+        update: { yellowCards: appearance.yellowCards, redCards: appearance.redCards },
+      });
+    }
+    await tx.match.update({ where: { id }, data: { manOfTheMatchId: input.manOfTheMatchId } });
+  });
   return getMatch(id);
 }

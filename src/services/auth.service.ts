@@ -17,7 +17,7 @@ const userSelect = {
   playerId: true,
   playerConfirmedAt: true,
   createdAt: true,
-  player: { select: { id: true, name: true, indexNo: true, jerseyNumber: true, profilePicUrl: true } },
+  player: { select: { id: true, name: true, indexNo: true, jerseyNumber: true, profilePicUrl: true, batch: true } },
 } as const;
 
 export type PublicUser = Awaited<ReturnType<typeof getUser>>;

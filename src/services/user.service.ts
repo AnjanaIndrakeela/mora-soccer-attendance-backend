@@ -22,6 +22,22 @@ export async function confirmClaim(userId: string) {
   await prisma.user.update({ where: { id: userId }, data: { playerConfirmedAt: new Date() } });
 }
 
+/** Promotes a confirmed player to batch manager, or back to a plain player. */
+export async function setRole(userId: string, role: "PLAYER" | "MANAGER") {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, playerConfirmedAt: true, player: { select: { isActive: true, batch: true } } },
+  });
+  if (!user) throw notFound("User");
+  if (user.role === "ADMIN") throw badRequest("Admin accounts can't be changed here");
+  if (role === "MANAGER") {
+    if (!user.player || !user.playerConfirmedAt) throw badRequest("Confirm this player's sign-up before making them a manager");
+    if (!user.player.isActive) throw badRequest("Inactive players can't be managers");
+    if (!user.player.batch) throw badRequest("Set this player's batch before making them a manager");
+  }
+  await prisma.user.update({ where: { id: userId }, data: { role } });
+}
+
 /** Rejecting a claim deletes the account so the roster entry can be claimed again. */
 export async function rejectClaim(userId: string) {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, playerConfirmedAt: true } });

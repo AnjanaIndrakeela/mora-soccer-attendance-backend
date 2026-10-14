@@ -1,6 +1,6 @@
 import { Router } from "express";
 import * as sessions from "../controllers/session.controller.js";
-import { requireAdmin, requireAuth } from "../middleware/auth.middleware.js";
+import { requireAdmin, requireAuth, requireRole } from "../middleware/auth.middleware.js";
 import { validateBody } from "../middleware/validate.middleware.js";
 import { manualAttendanceSchema, sessionCreateSchema, sessionUpdateSchema } from "../schemas/index.js";
 
@@ -15,7 +15,8 @@ router.patch("/:id", requireAdmin, validateBody(sessionUpdateSchema), sessions.u
 router.delete("/:id", requireAdmin, sessions.remove);
 router.get("/:id/qr", requireAdmin, sessions.qr);
 router.post("/:id/end", requireAdmin, sessions.end);
-router.get("/:id/attendance", requireAdmin, sessions.attendance);
+// Managers see and review their own batch only; the service enforces the scope.
+router.get("/:id/attendance", requireRole("ADMIN", "MANAGER"), sessions.attendance);
 router.post("/:id/attendance", requireAdmin, validateBody(manualAttendanceSchema), sessions.setAttendance);
 router.post("/:id/approve-all", requireAdmin, sessions.approveAll);
 router.post("/:id/finalize", requireAdmin, sessions.finalize);

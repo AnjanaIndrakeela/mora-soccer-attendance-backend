@@ -95,12 +95,12 @@ async function main() {
     );
   }
 
-  // Player accounts: two confirmed, one waiting for admin confirmation.
+  // Accounts: a confirmed player, a confirmed manager (reviews their batch) and one waiting for admin confirmation.
   const [p1, p2, p3] = players;
   await prisma.user.createMany({
     data: [
       { email: "kasun@morasoccer.lk", role: "PLAYER", playerId: p1!.id, playerConfirmedAt: new Date(), passwordHash: await hashPassword(PLAYER_PASSWORD) },
-      { email: "nuwan@morasoccer.lk", role: "PLAYER", playerId: p2!.id, playerConfirmedAt: new Date(), passwordHash: await hashPassword(PLAYER_PASSWORD) },
+      { email: "nuwan@morasoccer.lk", role: "MANAGER", playerId: p2!.id, playerConfirmedAt: new Date(), passwordHash: await hashPassword(PLAYER_PASSWORD) },
       { email: "tharindu@morasoccer.lk", role: "PLAYER", playerId: p3!.id, passwordHash: await hashPassword(PLAYER_PASSWORD) },
     ],
   });
@@ -213,6 +213,7 @@ async function main() {
   console.log(`Seeded ${players.length} players, ${sessionCount} finalized sessions, 1 live and 1 upcoming session, 3 tournaments.`);
   console.log(`\nAdmin login:  ${ADMIN_EMAIL} / ${ADMIN_PASSWORD}`);
   console.log(`Player login: kasun@morasoccer.lk / ${PLAYER_PASSWORD}  (tharindu@… is pending confirmation)`);
+  console.log(`Manager login: nuwan@morasoccer.lk / ${PLAYER_PASSWORD}  (reviews batch ${p2!.batch})`);
 }
 
 main()

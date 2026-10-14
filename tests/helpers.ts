@@ -26,21 +26,27 @@ export async function createAdmin(email = "admin@test.lk") {
   return loginAs(email);
 }
 
-export async function createPlayer(overrides: { name?: string; joinedAt?: Date; isActive?: boolean } = {}) {
+export async function createPlayer(overrides: { name?: string; joinedAt?: Date; isActive?: boolean; batch?: string } = {}) {
   const n = Math.floor(Math.random() * 1e8);
   return prisma.player.create({
-    data: { name: overrides.name ?? `Player ${n}`, indexNo: `IDX${n}`, joinedAt: overrides.joinedAt ?? new Date(Date.now() - 30 * 24 * 60 * MINUTE), isActive: overrides.isActive ?? true },
+    data: {
+      name: overrides.name ?? `Player ${n}`,
+      indexNo: `IDX${n}`,
+      joinedAt: overrides.joinedAt ?? new Date(Date.now() - 30 * 24 * 60 * MINUTE),
+      isActive: overrides.isActive ?? true,
+      batch: overrides.batch,
+    },
   });
 }
 
-/** A player with a confirmed login, returned with a logged-in agent. */
-export async function createPlayerUser(opts: { confirmed?: boolean } = {}) {
-  const player = await createPlayer();
+/** A player (or manager) with a confirmed login, returned with a logged-in agent. */
+export async function createPlayerUser(opts: { confirmed?: boolean; role?: "PLAYER" | "MANAGER"; batch?: string } = {}) {
+  const player = await createPlayer({ batch: opts.batch });
   const email = `${player.indexNo.toLowerCase()}@test.lk`;
   await prisma.user.create({
     data: {
       email,
-      role: "PLAYER",
+      role: opts.role ?? "PLAYER",
       passwordHash: await hashPassword(PASSWORD),
       playerId: player.id,
       playerConfirmedAt: opts.confirmed === false ? null : new Date(),

@@ -10,6 +10,11 @@ export async function confirm(req: Request<{ id: string }>, res: Response) {
   res.status(204).end();
 }
 
+export async function setRole(req: Request<{ id: string }>, res: Response) {
+  await userService.setRole(req.params.id, req.body.role);
+  res.status(204).end();
+}
+
 export async function reject(req: Request<{ id: string }>, res: Response) {
   await userService.rejectClaim(req.params.id);
   res.status(204).end();

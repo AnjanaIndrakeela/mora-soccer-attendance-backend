@@ -35,7 +35,7 @@ export async function end(req: IdParams, res: Response) {
 }
 
 export async function attendance(req: IdParams, res: Response) {
-  res.json(await sessionService.listSessionAttendance(req.params.id));
+  res.json(await sessionService.listSessionAttendance(req.params.id, currentUser(req)));
 }
 
 export async function setAttendance(req: IdParams, res: Response) {
@@ -52,7 +52,7 @@ export async function finalize(req: IdParams, res: Response) {
 }
 
 export async function review(req: IdParams, res: Response) {
-  res.json(await sessionService.reviewAttendance(req.params.id, req.body.status, currentUser(req).id));
+  res.json(await sessionService.reviewAttendance(req.params.id, req.body.status, currentUser(req)));
 }
 
 export async function attendPreview(req: Request<{ sessionId: string }>, res: Response) {

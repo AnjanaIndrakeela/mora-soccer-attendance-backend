@@ -1,4 +1,4 @@
-import { Prisma, type Player } from "../generated/prisma/client.js";
+import { Prisma, type Player, type Role } from "../generated/prisma/client.js";
 import { uploadPlayerImage } from "../lib/cloudinary.js";
 import { notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
@@ -9,6 +9,8 @@ export interface PlayerInput {
   indexNo: string;
   jerseyNumber?: number | null;
   position?: string | null;
+  heightCm?: number | null;
+  weightKg?: number | null;
   birthday?: Date | null;
   batch?: string | null;
   department?: string | null;
@@ -26,7 +28,7 @@ export interface AttendanceSummary {
 }
 
 interface Viewer {
-  role: "ADMIN" | "PLAYER";
+  role: Role;
   playerId: string | null;
 }
 
@@ -102,8 +104,12 @@ export async function listPlayers(
 }
 
 export async function getPlayer(id: string, viewer: Viewer) {
-  const player = await prisma.player.findUnique({ where: { id } });
+  const player = await prisma.player.findUnique({
+    where: { id },
+    include: { user: { select: { id: true, email: true, role: true, playerConfirmedAt: true } } },
+  });
   if (!player) throw notFound("Player");
+  const { user, ...rest } = player;
 
   const [summaries, points, matchHistory] = await Promise.all([getAttendanceSummaries([id]), getPointsSummaries([id]), getPlayerMatchHistory(id)]);
   const recent = await prisma.attendanceRecord.findMany({
@@ -113,7 +119,16 @@ export async function getPlayer(id: string, viewer: Viewer) {
     select: { id: true, status: true, scannedAt: true, session: { select: { id: true, date: true, type: true, startTime: true } } },
   });
 
-  return { ...toDto(player, summaries.get(id), points.get(id), viewer), recentAttendance: recent, matchHistory };
+  return {
+    ...toDto(rest, summaries.get(id), points.get(id), viewer),
+    isManager: user?.role === "MANAGER",
+    // Admins manage the login linked to this roster entry (e.g. make the player a manager).
+    ...(viewer.role === "ADMIN"
+      ? { account: user ? { id: user.id, email: user.email, role: user.role, confirmed: Boolean(user.playerConfirmedAt) } : null }
+      : {}),
+    recentAttendance: recent,
+    matchHistory,
+  };
 }
 
 export async function createPlayer(input: PlayerInput, file: Express.Multer.File | undefined, viewer: Viewer) {

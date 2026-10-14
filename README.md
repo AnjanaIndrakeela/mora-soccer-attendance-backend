@@ -41,8 +41,15 @@ The API starts on http://localhost:8000 (`curl http://localhost:8000/health`).
 | Admin | `admin@morasoccer.lk` | `admin12345` |
 | Player (confirmed) | `kasun@morasoccer.lk` | `player12345` |
 | Player (awaiting confirmation) | `tharindu@morasoccer.lk` | `player12345` |
+| Manager (confirmed) | `nuwan@morasoccer.lk` | `player12345` |
 
 Override the admin with `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`.
+
+### Roles
+
+- **Admin**: manages the roster, sessions, tournaments and matches, and confirms sign-ups.
+- **Player**: signs up with their roster index number; once an admin confirms the account, they can check in by scanning a session QR code.
+- **Manager**: a player who also approves or rejects check-ins for players in their own batch (the `batch` on their roster entry, compared case-insensitively). Everyone signs up as a player; an admin makes a confirmed player with a batch a manager (or back) from the player's profile page. Managers can't review their own check-in, change finalized sessions, or end, finalize or "approve all".
 
 ## Scripts
 

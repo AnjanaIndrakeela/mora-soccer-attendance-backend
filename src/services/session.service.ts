@@ -1,7 +1,7 @@
 import QRCode from "qrcode";
 import { env } from "../config/env.js";
-import type { AttendanceStatus, Session, SessionStatus, SessionType } from "../generated/prisma/client.js";
-import { badRequest, conflict, HttpError, notFound } from "../lib/http-error.js";
+import type { AttendanceStatus, Role, Session, SessionStatus, SessionType } from "../generated/prisma/client.js";
+import { badRequest, conflict, forbidden, HttpError, notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
 import { isPastScanWindow, isWithinScanWindow, signQrToken, verifyQrToken } from "../lib/qr-token.js";
 
@@ -124,10 +124,30 @@ export async function endSession(id: string) {
   return getSession(id);
 }
 
-export async function listSessionAttendance(id: string) {
+type Reviewer = { id: string; role: Role; playerId: string | null; playerConfirmedAt: Date | null };
+
+/**
+ * Which records a reviewer may see and review: admins get everything (null), a confirmed manager only
+ * the players in their own batch. Batches are free text, so they are compared case-insensitively.
+ */
+async function reviewScope(reviewer: Reviewer) {
+  if (reviewer.role === "ADMIN") return null;
+  if (reviewer.role !== "MANAGER") throw forbidden();
+  if (!reviewer.playerId || !reviewer.playerConfirmedAt) throw forbidden("Your manager account is waiting for admin approval");
+
+  const player = await prisma.player.findUnique({ where: { id: reviewer.playerId }, select: { batch: true, isActive: true } });
+  if (!player?.isActive) throw forbidden("Your player profile is inactive");
+  if (!player.batch) throw forbidden("Your roster entry has no batch. Ask an admin to set it.");
+  return { batch: player.batch, playerId: reviewer.playerId };
+}
+
+const sameBatch = (a: string | null, b: string) => a?.trim().toLowerCase() === b.trim().toLowerCase();
+
+export async function listSessionAttendance(id: string, reviewer: Reviewer) {
+  const scope = await reviewScope(reviewer);
   const session = await getSession(id);
   const records = await prisma.attendanceRecord.findMany({
-    where: { sessionId: id },
+    where: { sessionId: id, player: scope ? { batch: { equals: scope.batch.trim(), mode: "insensitive" } } : undefined },
     orderBy: [{ scannedAt: { sort: "asc", nulls: "last" } }],
     select: {
       id: true,
@@ -138,7 +158,12 @@ export async function listSessionAttendance(id: string) {
       player: { select: { id: true, name: true, jerseyNumber: true, profilePicUrl: true, batch: true, position: true } },
     },
   });
-  return { session, records };
+  if (!scope) return { session, records, batch: null };
+
+  // Managers see their batch only, so the counts cover their batch too.
+  const counts = emptyCounts();
+  for (const r of records) counts[r.status]++;
+  return { session: { ...session, counts }, records, batch: scope.batch };
 }
 
 /** Admin adds or corrects a record by hand (e.g. a player without their phone). */
@@ -155,10 +180,22 @@ export async function setPlayerAttendance(sessionId: string, playerId: string, s
   });
 }
 
-export async function reviewAttendance(recordId: string, status: "APPROVED" | "REJECTED" | "ABSENT", reviewerId: string) {
+export async function reviewAttendance(recordId: string, status: "APPROVED" | "REJECTED" | "ABSENT", reviewer: Reviewer) {
+  const scope = await reviewScope(reviewer);
+  if (scope) {
+    const record = await prisma.attendanceRecord.findUnique({
+      where: { id: recordId },
+      select: { playerId: true, player: { select: { batch: true } }, session: { select: { status: true } } },
+    });
+    if (!record) throw notFound("Attendance record");
+    if (record.playerId === scope.playerId) throw forbidden("You can't review your own attendance");
+    if (!sameBatch(record.player.batch, scope.batch)) throw forbidden(`You can only review players from batch ${scope.batch}`);
+    if (record.session.status === "FINALIZED") throw forbidden("Only an admin can change attendance in a finalized session");
+  }
+
   return prisma.attendanceRecord.update({
     where: { id: recordId },
-    data: { status, reviewedAt: new Date(), reviewedById: reviewerId },
+    data: { status, reviewedAt: new Date(), reviewedById: reviewer.id },
     select: { id: true, status: true, reviewedAt: true, sessionId: true },
   });
 }
