@@ -1,6 +1,7 @@
 import QRCode from "qrcode";
 import { env } from "../config/env.js";
-import type { AttendanceStatus, Role, Session, SessionStatus, SessionType } from "../generated/prisma/client.js";
+import type { AttendanceStatus, Session, SessionStatus, SessionType } from "../generated/prisma/client.js";
+import { type Actor, batchKey, inBatch, managerScope, sameBatch } from "../lib/batch-scope.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
 import { attendanceWindow, isPastScanWindow, isWithinScanWindow, signQrToken, verifyQrToken } from "../lib/qr-token.js";
@@ -29,6 +30,23 @@ async function getSessionOrThrow(id: string) {
   const session = await prisma.session.findUnique({ where: { id } });
   if (!session) throw notFound("Session");
   return session;
+}
+
+/** Check-in, QR codes, ending and finalizing only apply to sessions an admin has approved. */
+function assertApproved(session: Pick<Session, "approvalStatus">) {
+  if (session.approvalStatus !== "APPROVED") throw conflict("This session is waiting for admin approval");
+}
+
+/** A session that only exists as a manager's request is readable by an admin or the manager who asked. */
+function canSeeRequest(session: Pick<Session, "approvalStatus" | "createdById">, actor?: Actor) {
+  return session.approvalStatus === "APPROVED" || actor?.role === "ADMIN" || session.createdById === actor?.id;
+}
+
+/** A manager may only change their own request while it isn't approved; editing a rejected one resubmits it. */
+export function assertCanChangeRequest(item: { approvalStatus: string; createdById: string | null }, actor: Actor, what: string) {
+  if (actor.role === "ADMIN") return;
+  if (item.createdById !== actor.id) throw forbidden(`You can only change a ${what} you requested`);
+  if (item.approvalStatus === "APPROVED") throw forbidden(`Only an admin can change an approved ${what}`);
 }
 
 type Counts = Record<AttendanceStatus, number>;
@@ -61,9 +79,10 @@ function toDto(session: Session, counts: Counts = emptyCounts()) {
   };
 }
 
+/** Approved sessions only; manager requests are listed by the approvals service. */
 export async function listSessions(opts: { limit: number; status?: SessionStatus }) {
   const sessions = await prisma.session.findMany({
-    where: opts.status ? { status: opts.status } : undefined,
+    where: { approvalStatus: "APPROVED", ...(opts.status ? { status: opts.status } : {}) },
     orderBy: { startTime: "desc" },
     take: opts.limit,
   });
@@ -71,26 +90,37 @@ export async function listSessions(opts: { limit: number; status?: SessionStatus
   return sessions.map((s) => toDto(s, counts.get(s.id)));
 }
 
-export async function getSession(id: string) {
+export async function getSession(id: string, actor?: Actor) {
   const session = await getSessionOrThrow(id);
+  if (actor && !canSeeRequest(session, actor)) throw notFound("Session");
   const counts = await countsBySession([id]);
   return toDto(session, counts.get(id));
 }
 
-export async function createSession(input: SessionInput, createdById: string) {
+/**
+ * Admins create live sessions and players are notified. A manager's session is a request: it stays
+ * PENDING, hidden from players, until an admin approves it.
+ */
+export async function createSession(input: SessionInput, actor: Actor) {
   if (input.endTime <= input.startTime) throw badRequest("End time must be after start time");
+  const approved = actor.role === "ADMIN";
+  if (!approved) await managerScope(actor);
 
   const session = await prisma.$transaction(async (tx) => {
-    const created = await tx.session.create({ data: { ...input, createdById } });
-    await notifySessionChange(tx, "SESSION_CREATED", created);
+    const created = await tx.session.create({
+      data: { ...input, createdById: actor.id, approvalStatus: approved ? "APPROVED" : "PENDING" },
+    });
+    if (approved) await notifySessionChange(tx, "SESSION_CREATED", created);
     return tx.session.update({ where: { id: created.id }, data: { qrToken: signQrToken(created.id, created.endTime) } });
   });
   return toDto(session);
 }
 
-export async function updateSession(id: string, input: Partial<SessionInput>) {
+export async function updateSession(id: string, input: Partial<SessionInput>, actor: Actor) {
   const current = await getSessionOrThrow(id);
+  assertCanChangeRequest(current, actor, "session");
   if (current.status === "FINALIZED") throw conflict("Finalized sessions cannot be edited");
+  const resubmit = actor.role !== "ADMIN" && current.approvalStatus === "REJECTED";
 
   const startTime = input.startTime ?? current.startTime;
   const endTime = input.endTime ?? current.endTime;
@@ -102,16 +132,45 @@ export async function updateSession(id: string, input: Partial<SessionInput>) {
     // Re-sign so the QR expires with the new end time; previously shared QR codes stop working.
     const updated = await tx.session.update({
       where: { id },
-      data: { ...input, qrToken: input.endTime ? signQrToken(id, endTime) : undefined },
+      data: {
+        ...input,
+        qrToken: input.endTime ? signQrToken(id, endTime) : undefined,
+        ...(resubmit ? { approvalStatus: "PENDING" as const, rejectionReason: null, approvalReviewedAt: null, approvalReviewedById: null } : {}),
+      },
     });
     const changed = updated.type !== current.type || +updated.startTime !== +current.startTime || +updated.endTime !== +current.endTime;
-    if (changed) await notifySessionChange(tx, "SESSION_UPDATED", updated);
+    if (changed && updated.approvalStatus === "APPROVED") await notifySessionChange(tx, "SESSION_UPDATED", updated);
     if (current.googleFormId) {
       openedForms.delete(current.googleFormId);
       await rescheduleAttendanceForm({ formId: current.googleFormId, sessionId: current.id, startTime, endTime });
     }
   }, { timeout: APPS_SCRIPT_TX_TIMEOUT_MS });
+  return getSession(id, actor);
+}
+
+/** Admin approves a manager's session request: it goes live and players are notified. */
+export async function approveSession(id: string, admin: Actor) {
+  const session = await getSessionOrThrow(id);
+  if (session.approvalStatus === "APPROVED") throw conflict("This session is already approved");
+  await prisma.$transaction(async (tx) => {
+    const approved = await tx.session.update({
+      where: { id },
+      data: { approvalStatus: "APPROVED", rejectionReason: null, approvalReviewedAt: new Date(), approvalReviewedById: admin.id },
+    });
+    await notifySessionChange(tx, "SESSION_CREATED", approved);
+  });
   return getSession(id);
+}
+
+/** Admin turns down a manager's request; it stays visible to the manager with the reason. */
+export async function rejectSession(id: string, reason: string, admin: Actor) {
+  const session = await getSessionOrThrow(id);
+  if (session.approvalStatus !== "PENDING") throw conflict("Only pending session requests can be rejected");
+  await prisma.session.update({
+    where: { id },
+    data: { approvalStatus: "REJECTED", rejectionReason: reason, approvalReviewedAt: new Date(), approvalReviewedById: admin.id },
+  });
+  return getSession(id, admin);
 }
 
 /** Apps Script calls can take several seconds, longer than Prisma's default 5s transaction timeout. */
@@ -135,11 +194,13 @@ function ensureFormOpen(formId: string) {
   return pending;
 }
 
-export async function deleteSession(id: string) {
+export async function deleteSession(id: string, actor: Actor) {
   const session = await getSessionOrThrow(id);
+  assertCanChangeRequest(session, actor, "session");
   await prisma.$transaction(async (tx) => {
     await tx.session.delete({ where: { id } });
-    await notifySessionChange(tx, "SESSION_CANCELLED", session);
+    // Players never heard about a request, so only a live session's cancellation is announced.
+    if (session.approvalStatus === "APPROVED") await notifySessionChange(tx, "SESSION_CANCELLED", session);
     if (session.googleFormId) {
       openedForms.delete(session.googleFormId);
       await closeAttendanceForm(session.googleFormId);
@@ -149,6 +210,7 @@ export async function deleteSession(id: string) {
 
 export async function getSessionQr(id: string) {
   let session = await getSessionOrThrow(id);
+  assertApproved(session);
   const qrToken = session.qrToken;
   if (!qrToken) throw conflict("This session has no QR code");
 
@@ -171,6 +233,8 @@ export async function getSessionQr(id: string) {
 
 /** Public gate used by QR/link landing page; do not reveal Google's responder URL until the window opens. */
 export async function getGoogleFormAccess(sessionId: string) {
+  const approval = await prisma.session.findUnique({ where: { id: sessionId }, select: { approvalStatus: true } });
+  if (approval && approval.approvalStatus !== "APPROVED") throw notFound("Session");
   const session = await prisma.session.findUnique({ where: { id: sessionId }, select: { googleFormId: true, googleFormUrl: true, startTime: true, endTime: true, type: true } });
   if (!session?.googleFormUrl) throw notFound("Session attendance form");
   const { opensAt, closesAt } = attendanceWindow(session);
@@ -183,35 +247,22 @@ export async function getGoogleFormAccess(sessionId: string) {
 
 export async function endSession(id: string) {
   const session = await getSessionOrThrow(id);
+  assertApproved(session);
   if (session.status === "FINALIZED") throw conflict("Session is already finalized");
   await prisma.session.update({ where: { id }, data: { status: "ENDED" } });
   return getSession(id);
 }
 
-type Reviewer = { id: string; role: Role; playerId: string | null; playerConfirmedAt: Date | null };
+type Reviewer = Actor;
 
-/**
- * Which records a reviewer may see and review: admins get everything (null), a confirmed manager only
- * the players in their own batch. Batches are free text, so they are compared case-insensitively.
- */
-async function reviewScope(reviewer: Reviewer) {
-  if (reviewer.role === "ADMIN") return null;
-  if (reviewer.role !== "MANAGER") throw forbidden();
-  if (!reviewer.playerId || !reviewer.playerConfirmedAt) throw forbidden("Your manager account is waiting for admin approval");
-
-  const player = await prisma.player.findUnique({ where: { id: reviewer.playerId }, select: { batch: true, isActive: true } });
-  if (!player?.isActive) throw forbidden("Your player profile is inactive");
-  if (!player.batch) throw forbidden("Your roster entry has no batch. Ask an admin to set it.");
-  return { batch: player.batch, playerId: reviewer.playerId };
-}
-
-const sameBatch = (a: string | null, b: string) => a?.trim().toLowerCase() === b.trim().toLowerCase();
+/** Admins review every record; a confirmed manager only the players in their own batch. */
+const reviewScope = managerScope;
 
 export async function listSessionAttendance(id: string, reviewer: Reviewer) {
   const scope = await reviewScope(reviewer);
-  const session = await getSession(id);
+  const session = await getSession(id, reviewer);
   const records = await prisma.attendanceRecord.findMany({
-    where: { sessionId: id, player: scope ? { batch: { equals: scope.batch.trim(), mode: "insensitive" } } : undefined },
+    where: { sessionId: id, player: scope ? inBatch(scope.batch) : undefined },
     orderBy: [{ scannedAt: { sort: "asc", nulls: "last" } }],
     select: {
       id: true,
@@ -249,7 +300,7 @@ export async function setPlayerAttendance(sessionId: string, playerId: string, s
 
 export async function reviewAttendance(recordId: string, status: "APPROVED" | "REJECTED" | "ABSENT", reviewer: Reviewer) {
   const scope = await reviewScope(reviewer);
-  const submitted = await prisma.attendanceRecord.findUnique({ where: { id: recordId }, select: { reportedPresent: true } });
+  const submitted = await prisma.attendanceRecord.findUnique({ where: { id: recordId }, select: { reportedPresent: true, sessionId: true } });
   if (!submitted) throw notFound("Attendance record");
   if (scope) {
     const record = await prisma.attendanceRecord.findUnique({
@@ -260,6 +311,13 @@ export async function reviewAttendance(recordId: string, status: "APPROVED" | "R
     if (record.playerId === scope.playerId) throw forbidden("You can't review your own attendance");
     if (!sameBatch(record.player.batch, scope.batch)) throw forbidden(`You can only review players from batch ${scope.batch}`);
     if (record.session.status === "FINALIZED") throw forbidden("Only an admin can change attendance in a finalized session");
+    const list = await prisma.batchAttendanceList.findUnique({
+      where: { sessionId_batchKey: { sessionId: submitted.sessionId, batchKey: batchKey(scope.batch) } },
+      select: { status: true },
+    });
+    if (list && list.status !== "REJECTED") {
+      throw forbidden(`The batch ${scope.batch} list has been sent to the admin, so it can no longer be changed`);
+    }
   }
 
   return prisma.attendanceRecord.update({
@@ -288,6 +346,7 @@ export async function approveAllPending(sessionId: string, reviewerId: string) {
 /** Marks every eligible active player without a record ABSENT and locks the session into the stats. */
 export async function finalizeSession(id: string) {
   const session = await getSessionOrThrow(id);
+  assertApproved(session);
   const status = effectiveStatus(session);
   if (status === "FINALIZED") throw conflict("Session is already finalized");
   if (status !== "ENDED") throw conflict("End the session before finalizing it");
@@ -319,7 +378,7 @@ type CheckInUser = { playerId: string | null; playerConfirmedAt: Date | null };
 async function checkInState(user: CheckInUser, sessionId: string, token: string) {
   if (env.googleFormsScriptUrl) throw badRequest("Use this session's Google Form to submit attendance");
   const session = await prisma.session.findUnique({ where: { id: sessionId } });
-  if (!session || !session.qrToken || token !== session.qrToken || !verifyQrToken(token, sessionId)) {
+  if (!session || session.approvalStatus !== "APPROVED" || !session.qrToken || token !== session.qrToken || !verifyQrToken(token, sessionId)) {
     throw badRequest("This QR code is invalid or has expired");
   }
 

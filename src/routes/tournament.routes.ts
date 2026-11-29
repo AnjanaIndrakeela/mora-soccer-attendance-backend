@@ -13,6 +13,7 @@ router.get("/:id", tournaments.get);
 router.post("/", requireAdmin, validateBody(tournamentCreateSchema), tournaments.create);
 router.patch("/:id", requireAdmin, validateBody(tournamentUpdateSchema), tournaments.update);
 router.delete("/:id", requireAdmin, tournaments.remove);
-router.post("/:id/matches", requireAdmin, validateBody(matchCreateSchema.omit({ tournamentId: true })), tournaments.addMatch);
+// Managers can request matches; they wait for admin approval.
+router.post("/:id/matches", validateBody(matchCreateSchema.omit({ tournamentId: true })), tournaments.addMatch);
 
 export default router;

@@ -1,6 +1,7 @@
 import { Prisma, type Player, type Role } from "../generated/prisma/client.js";
 import { uploadPlayerImage } from "../lib/cloudinary.js";
-import { notFound } from "../lib/http-error.js";
+import { inBatch, MAX_MANAGERS_PER_BATCH, sameBatch } from "../lib/batch-scope.js";
+import { badRequest, notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
 import { emptyPoints, getPlayerMatchHistory, getPointsSummaries, type PointsSummary } from "./points.service.js";
 
@@ -144,10 +145,21 @@ export async function updatePlayer(
   viewer: Viewer,
 ) {
   const { removeProfilePic, ...data } = input;
+  if (data.batch) await assertManagerFitsBatch(id, data.batch);
   const profilePicUrl = file ? await uploadPlayerImage(file) : removeProfilePic ? null : undefined;
   const player = await prisma.player.update({ where: { id }, data: { ...data, profilePicUrl } });
   const [summaries, points] = await Promise.all([getAttendanceSummaries([id]), getPointsSummaries([id])]);
   return toDto(player, summaries.get(id), points.get(id), viewer);
+}
+
+/** Moving a manager into a batch that already has the maximum number of managers is refused. */
+async function assertManagerFitsBatch(playerId: string, batch: string) {
+  const user = await prisma.user.findUnique({ where: { playerId }, select: { role: true, player: { select: { batch: true } } } });
+  if (user?.role !== "MANAGER" || sameBatch(user.player?.batch, batch)) return;
+  const managers = await prisma.user.count({ where: { role: "MANAGER", player: inBatch(batch) } });
+  if (managers >= MAX_MANAGERS_PER_BATCH) {
+    throw badRequest(`Batch ${batch.trim()} already has ${MAX_MANAGERS_PER_BATCH} managers, so this manager can't move into it`);
+  }
 }
 
 /** Soft delete: history and stats are kept. */

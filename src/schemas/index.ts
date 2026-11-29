@@ -32,6 +32,11 @@ export const resetPasswordSchema = z.object({ token: z.string().min(1), password
 
 export const notificationListQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30) });
 
+// ---- Approvals ----
+export const rejectRequestSchema = z.object({ reason: z.string().trim().min(1, "Give a reason so the manager can fix it").max(300) });
+export const batchApproveSchema = z.object({ batch: z.string().trim().min(1, "Batch is required").max(40) });
+export const batchRejectSchema = batchApproveSchema.extend({ note: z.string().trim().min(1, "Tell the manager what to fix").max(300) });
+
 // ---- Users ----
 export const userRoleSchema = z.object({ role: z.enum(["PLAYER", "MANAGER"]) });
 

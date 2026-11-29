@@ -1,6 +1,9 @@
 import type { MatchResult, Prisma } from "../generated/prisma/client.js";
-import { badRequest, notFound } from "../lib/http-error.js";
+import { type Actor, managerScope } from "../lib/batch-scope.js";
+import { badRequest, conflict, notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
+import { notifyMatchCreated } from "./notification.service.js";
+import { assertCanChangeRequest } from "./session.service.js";
 
 export interface TournamentInput {
   name: string;
@@ -20,6 +23,8 @@ export interface MatchInput {
 }
 
 const matchOrder = { date: "asc" } as const;
+/** Manager requests stay out of every listing until an admin approves them. */
+const approvedOnly = { approvalStatus: "APPROVED" } as const;
 
 /** What every match in a listing carries: the man of the match and how many players are in its report. */
 const matchInclude = {
@@ -38,12 +43,15 @@ export async function listTournaments(opts: { upcoming?: boolean }) {
   return prisma.tournament.findMany({
     where,
     orderBy: { startDate: opts.upcoming === false ? "desc" : "asc" },
-    include: { matches: { orderBy: matchOrder, include: matchInclude } },
+    include: { matches: { where: approvedOnly, orderBy: matchOrder, include: matchInclude } },
   });
 }
 
 export async function getTournament(id: string) {
-  const tournament = await prisma.tournament.findUnique({ where: { id }, include: { matches: { orderBy: matchOrder, include: matchInclude } } });
+  const tournament = await prisma.tournament.findUnique({
+    where: { id },
+    include: { matches: { where: approvedOnly, orderBy: matchOrder, include: matchInclude } },
+  });
   if (!tournament) throw notFound("Tournament");
   return tournament;
 }
@@ -77,22 +85,78 @@ function withResult<T extends Partial<MatchInput>>(input: T): T {
 
 export function listMatches(opts: { tournamentId?: string; friendliesOnly?: boolean }) {
   return prisma.match.findMany({
-    where: opts.friendliesOnly ? { tournamentId: null } : opts.tournamentId ? { tournamentId: opts.tournamentId } : undefined,
+    where: { ...approvedOnly, ...(opts.friendliesOnly ? { tournamentId: null } : opts.tournamentId ? { tournamentId: opts.tournamentId } : {}) },
     orderBy: { date: "desc" },
     include: { tournament: { select: { id: true, name: true } }, ...matchInclude },
   });
 }
 
-export async function createMatch(input: MatchInput) {
+/**
+ * Admins add live matches and players are notified. A manager's match is a request that stays PENDING,
+ * out of every listing, until an admin approves it.
+ */
+export async function createMatch(input: MatchInput, actor: Actor) {
   if (input.tournamentId) await getTournament(input.tournamentId);
-  return prisma.match.create({ data: withResult(input) });
+  const approved = actor.role === "ADMIN";
+  if (!approved) await managerScope(actor);
+  return prisma.$transaction(async (tx) => {
+    const match = await tx.match.create({
+      data: { ...withResult(input), createdById: actor.id, approvalStatus: approved ? "APPROVED" : "PENDING" },
+    });
+    if (approved) await notifyMatchCreated(tx, match);
+    return match;
+  });
 }
 
-export const updateMatch = (id: string, input: Partial<MatchInput>) =>
-  prisma.match.update({ where: { id }, data: withResult(input) });
+async function getMatchOrThrow(id: string) {
+  const match = await prisma.match.findUnique({ where: { id } });
+  if (!match) throw notFound("Match");
+  return match;
+}
 
-export async function deleteMatch(id: string) {
+/** A manager may edit their own request while it isn't approved; editing a rejected one resubmits it. */
+export async function updateMatch(id: string, input: Partial<MatchInput>, actor: Actor) {
+  const current = await getMatchOrThrow(id);
+  assertCanChangeRequest(current, actor, "match");
+  if (input.tournamentId) await getTournament(input.tournamentId);
+  const resubmit = actor.role !== "ADMIN" && current.approvalStatus === "REJECTED";
+  return prisma.match.update({
+    where: { id },
+    data: {
+      ...withResult(input),
+      ...(resubmit ? { approvalStatus: "PENDING" as const, rejectionReason: null, approvalReviewedAt: null, approvalReviewedById: null } : {}),
+    },
+  });
+}
+
+export async function deleteMatch(id: string, actor: Actor) {
+  const match = await getMatchOrThrow(id);
+  assertCanChangeRequest(match, actor, "match");
   await prisma.match.delete({ where: { id } });
+}
+
+/** Admin approves a manager's match request: it goes live and players are notified. */
+export async function approveMatch(id: string, admin: Actor) {
+  const match = await getMatchOrThrow(id);
+  if (match.approvalStatus === "APPROVED") throw conflict("This match is already approved");
+  return prisma.$transaction(async (tx) => {
+    const approved = await tx.match.update({
+      where: { id },
+      data: { approvalStatus: "APPROVED", rejectionReason: null, approvalReviewedAt: new Date(), approvalReviewedById: admin.id },
+    });
+    await notifyMatchCreated(tx, approved);
+    return approved;
+  });
+}
+
+/** Admin turns down a manager's match request; it stays visible to the manager with the reason. */
+export async function rejectMatch(id: string, reason: string, admin: Actor) {
+  const match = await getMatchOrThrow(id);
+  if (match.approvalStatus !== "PENDING") throw conflict("Only pending match requests can be rejected");
+  return prisma.match.update({
+    where: { id },
+    data: { approvalStatus: "REJECTED", rejectionReason: reason, approvalReviewedAt: new Date(), approvalReviewedById: admin.id },
+  });
 }
 
 export interface MatchReportInput {
@@ -117,14 +181,14 @@ export async function getMatch(id: string) {
       },
     },
   });
-  if (!match) throw notFound("Match");
+  if (!match || match.approvalStatus !== "APPROVED") throw notFound("Match");
   return match;
 }
 
 /** Replaces a match's report in one go. Points are recalculated from reports, so they update immediately. */
 export async function setMatchReport(id: string, input: MatchReportInput) {
-  const match = await prisma.match.findUnique({ where: { id }, select: { id: true } });
-  if (!match) throw notFound("Match");
+  const match = await prisma.match.findUnique({ where: { id }, select: { id: true, approvalStatus: true } });
+  if (!match || match.approvalStatus !== "APPROVED") throw notFound("Match");
 
   const playerIds = input.appearances.map((a) => a.playerId);
   const found = await prisma.player.count({ where: { id: { in: playerIds } } });

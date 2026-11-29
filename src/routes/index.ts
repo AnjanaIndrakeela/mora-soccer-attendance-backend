@@ -1,4 +1,5 @@
 import { Router } from "express";
+import approvalRoutes from "./approval.routes.js";
 import attendanceRoutes from "./attendance.routes.js";
 import authRoutes from "./auth.routes.js";
 import healthRoutes from "./health.routes.js";
@@ -16,6 +17,7 @@ router.use("/health", healthRoutes);
 router.use("/auth", authRoutes);
 router.use("/users", userRoutes);
 router.use("/me", meRoutes);
+router.use("/approvals", approvalRoutes);
 router.use("/players", playerRoutes);
 router.use("/sessions", sessionRoutes);
 router.use("/tournaments", tournamentRoutes);

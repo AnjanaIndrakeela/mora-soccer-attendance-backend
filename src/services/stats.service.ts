@@ -22,7 +22,7 @@ export async function getDashboardStats() {
   const [totalPlayers, totalSessions, totalMatches, nextTournament, breakdown] = await Promise.all([
     prisma.player.count({ where: { isActive: true } }),
     prisma.session.count({ where: { status: "FINALIZED" } }),
-    prisma.match.count({ where: { date: { lte: now } } }),
+    prisma.match.count({ where: { date: { lte: now }, approvalStatus: "APPROVED" } }),
     prisma.tournament.findFirst({
       where: { startDate: { gt: now } },
       orderBy: { startDate: "asc" },
@@ -165,6 +165,7 @@ async function matchRecord(range: DateRange) {
     by: ["result"],
     where: {
       result: { not: null },
+      approvalStatus: "APPROVED",
       date: { ...(range.from ? { gte: range.from } : {}), ...(range.to ? { lte: range.to } : {}) },
     },
     _count: { _all: true },

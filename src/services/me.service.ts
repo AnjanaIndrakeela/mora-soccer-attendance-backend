@@ -44,7 +44,7 @@ export async function getMyHome(user: Me & { playerId: string }) {
   const [attendance, upcoming, recent, matches, unread] = await Promise.all([
     getAttendanceSummaries([playerId]).then((m) => m.get(playerId) ?? null),
     prisma.session.findMany({
-      where: { endTime: { gte: now }, status: { in: ["SCHEDULED", "ACTIVE"] } },
+      where: { endTime: { gte: now }, status: { in: ["SCHEDULED", "ACTIVE"] }, approvalStatus: "APPROVED" },
       orderBy: { startTime: "asc" },
       take: UPCOMING_LIMIT,
       select: {
@@ -65,7 +65,7 @@ export async function getMyHome(user: Me & { playerId: string }) {
       select: { id: true, type: true, startTime: true, endTime: true, attendanceRecords: { where: { playerId }, select: { status: true } } },
     }),
     prisma.match.findMany({
-      where: { date: { gte: new Date(now.getTime() - MATCH_GRACE_MS) } },
+      where: { date: { gte: new Date(now.getTime() - MATCH_GRACE_MS) }, approvalStatus: "APPROVED" },
       orderBy: { date: "asc" },
       take: UPCOMING_LIMIT,
       select: { id: true, opponent: true, date: true, tournament: { select: { id: true, name: true, venue: true } } },

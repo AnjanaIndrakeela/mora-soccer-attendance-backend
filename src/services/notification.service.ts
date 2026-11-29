@@ -1,4 +1,4 @@
-import type { NotificationKind, Prisma, Session } from "../generated/prisma/client.js";
+import type { Match, NotificationKind, Prisma, Session } from "../generated/prisma/client.js";
 import { notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
 
@@ -16,10 +16,7 @@ export async function notifySessionChange(
   now = new Date(),
 ) {
   if (session.startTime <= now) return;
-  const recipients = await db.user.findMany({
-    where: { role: { in: ["PLAYER", "MANAGER"] }, playerConfirmedAt: { not: null }, player: { isActive: true } },
-    select: { id: true },
-  });
+  const recipients = await confirmedPlayers(db);
   if (!recipients.length) return;
   await db.notification.createMany({
     data: recipients.map((r) => ({
@@ -30,6 +27,23 @@ export async function notifySessionChange(
       startTime: session.startTime,
       endTime: session.endTime,
     })),
+  });
+}
+
+/** Tells every confirmed, active player about a newly scheduled match. Past matches are skipped. */
+export async function notifyMatchCreated(db: Db, match: Pick<Match, "id" | "opponent" | "date">, now = new Date()) {
+  if (match.date <= now) return;
+  const recipients = await confirmedPlayers(db);
+  if (!recipients.length) return;
+  await db.notification.createMany({
+    data: recipients.map((r) => ({ userId: r.id, kind: "MATCH_CREATED" as const, matchId: match.id, opponent: match.opponent, startTime: match.date })),
+  });
+}
+
+function confirmedPlayers(db: Db) {
+  return db.user.findMany({
+    where: { role: { in: ["PLAYER", "MANAGER"] }, playerConfirmedAt: { not: null }, player: { isActive: true } },
+    select: { id: true },
   });
 }
 
