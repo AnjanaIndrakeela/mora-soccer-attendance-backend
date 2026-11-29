@@ -2,6 +2,24 @@ import { prisma } from "../lib/prisma.js";
 import { badRequest, notFound } from "../lib/http-error.js";
 import { getAttendanceSummaries } from "./player.service.js";
 import { RECOMMENDATION_WEIGHTS } from "../config/recommendation.js";
+import type { z } from "zod";
+import type { MatchAppearance, Player, PlayerPosition } from "../generated/prisma/client.js";
+import type { availabilityBatchSchema, performanceBatchSchema, setPieceSchema, squadPlanSchema } from "../schemas/index.js";
+
+type PerformanceInput = z.infer<typeof performanceBatchSchema>["performances"][number];
+type AvailabilityInput = z.infer<typeof availabilityBatchSchema>["players"][number];
+type SetPieceInput = z.infer<typeof setPieceSchema>;
+type SquadPlanInput = z.infer<typeof squadPlanSchema>;
+
+type ScoredAppearance = Pick<MatchAppearance, "minutes" | "goals" | "shots" | "shotsOnTarget" | "yellowCards" | "redCards" | "coachRating"> & {
+  match: { date: Date };
+};
+/** The player fields the scoring rules read. */
+type ScoredPlayer = Pick<Player, "position"> & {
+  positions: Pick<PlayerPosition, "position" | "isPrimary">[];
+  matchAppearances: ScoredAppearance[];
+};
+type CountField = "goals" | "shots" | "shotsOnTarget";
 
 const FORMATIONS: Record<string, string[]> = {
   "4-3-3": ["GK", "LB", "CB", "CB", "RB", "CM", "DM", "CM", "LW", "ST", "RW"],
@@ -23,23 +41,24 @@ function positionFit(eligible: string[], slot: string) {
   return (groups[slot] ?? []).some((p) => eligible.includes(p)) ? 0.72 : 0.35;
 }
 
-function weightedScore(player: any, attendance: number | null) {
+function weightedScore(player: ScoredPlayer, attendance: number | null) {
   const apps = player.matchAppearances;
-  const totalMinutes = apps.reduce((n: number, a: any) => n + a.minutes, 0);
+  const totalMinutes = apps.reduce((n, a) => n + a.minutes, 0);
   const minutes = Math.max(totalMinutes, apps.length * 45, 90);
-  const rate = (field: string, cap: number) => clamp((apps.reduce((n: number, a: any) => n + a[field], 0) / minutes) * 90 / cap * 100);
-  const avgRating = apps.filter((a: any) => a.coachRating != null).reduce((n: number, a: any, _i: number, arr: any[]) => n + a.coachRating / arr.length, 0);
-  const coach = apps.some((a: any) => a.coachRating != null) ? clamp(avgRating * 10) : 50;
+  const rate = (field: CountField, cap: number) => clamp((apps.reduce((n, a) => n + a[field], 0) / minutes) * 90 / cap * 100);
+  const ratings = apps.flatMap((a) => (a.coachRating == null ? [] : [a.coachRating]));
+  const avgRating = ratings.length ? ratings.reduce((n, r) => n + r, 0) / ratings.length : 0;
+  const coach = ratings.length ? clamp(avgRating * 10) : 50;
   const goals = rate("goals", 1.2), shots = rate("shots", 5), onTarget = rate("shotsOnTarget", 3);
-  const cards = clamp(100 - apps.reduce((n: number, a: any) => n + a.yellowCards * 10 + a.redCards * 30, 0) / Math.max(apps.length, 1));
-  const recency = [...apps].sort((a: any, b: any) => b.match.date.getTime() - a.match.date.getTime());
-  const windowScore = (rows: any[]) => rows.length ? clamp(rows.reduce((n: number, a: any) => n + (a.coachRating == null ? 50 : a.coachRating * 10) * 0.65 + clamp(a.goals * 35 + a.shotsOnTarget * 15 + a.shots * 4) * 0.35, 0) / rows.length) : 50;
+  const cards = clamp(100 - apps.reduce((n, a) => n + a.yellowCards * 10 + a.redCards * 30, 0) / Math.max(apps.length, 1));
+  const recency = [...apps].sort((a, b) => b.match.date.getTime() - a.match.date.getTime());
+  const windowScore = (rows: ScoredAppearance[]) => rows.length ? clamp(rows.reduce((n, a) => n + (a.coachRating == null ? 50 : a.coachRating * 10) * 0.65 + clamp(a.goals * 35 + a.shotsOnTarget * 15 + a.shots * 4) * 0.35, 0) / rows.length) : 50;
   const recent5 = windowScore(recency.slice(0, 5));
   const recent10 = windowScore(recency.slice(0, 10));
   const season = windowScore(recency);
   const form = recent5 * 0.5 + recent10 * 0.3 + season * 0.2;
-  const isFullback = player.positions.some((p: any) => ["LB", "RB"].includes(normalizePosition(p.position))) || ["LB", "RB"].includes(normalizePosition(player.position));
-  const primary = player.positions.find((p: any) => p.isPrimary)?.position ?? player.position;
+  const isFullback = player.positions.some((p) => ["LB", "RB"].includes(normalizePosition(p.position))) || ["LB", "RB"].includes(normalizePosition(player.position));
+  const primary = player.positions.find((p) => p.isPrimary)?.position ?? player.position;
   const pos = normalizePosition(primary);
   const weights = pos === "GK" ? RECOMMENDATION_WEIGHTS.goalkeeper
     : pos === "CB" ? RECOMMENDATION_WEIGHTS.centreBack
@@ -49,11 +68,11 @@ function weightedScore(player: any, attendance: number | null) {
             : RECOMMENDATION_WEIGHTS.striker;
   const score = coach * weights.coach + goals * weights.goals + onTarget * weights.shotsOnTarget + shots * weights.shots + form * weights.recentForm + cards * weights.discipline + (attendance ?? 50) * weights.attendance;
   const strengths = [coach >= 75 ? "Strong coach rating" : "", form >= 70 ? "Good recent form" : "", (attendance ?? 0) >= 80 ? "Consistent training attendance" : "", goals >= 50 ? "Goal threat" : ""].filter(Boolean);
-  const concerns = [!apps.some((a: any) => a.coachRating != null) ? "No coach ratings recorded" : "", attendance !== null && attendance < 60 ? "Low training attendance" : "", cards < 70 ? "Discipline needs attention" : ""].filter(Boolean);
-  return { score: Math.round(clamp(score) * 10) / 10, coach: Math.round(coach), form: Math.round(form), formLast3: Math.round(windowScore(recency.slice(0, 3))), formLast5: Math.round(recent5), formLast10: Math.round(recent10), season: Math.round(season), attendance, discipline: Math.round(cards), goals: apps.reduce((n: number, a: any) => n + a.goals, 0), appearances: apps.length, strengths, concerns, eligible: [...new Set([...player.positions.map((p: any) => normalizePosition(p.position)), normalizePosition(player.position)].filter(Boolean))] };
+  const concerns = [!ratings.length ? "No coach ratings recorded" : "", attendance !== null && attendance < 60 ? "Low training attendance" : "", cards < 70 ? "Discipline needs attention" : ""].filter(Boolean);
+  return { score: Math.round(clamp(score) * 10) / 10, coach: Math.round(coach), form: Math.round(form), formLast3: Math.round(windowScore(recency.slice(0, 3))), formLast5: Math.round(recent5), formLast10: Math.round(recent10), season: Math.round(season), attendance, discipline: Math.round(cards), goals: apps.reduce((n, a) => n + a.goals, 0), appearances: apps.length, strengths, concerns, eligible: [...new Set([...player.positions.map((p) => normalizePosition(p.position)), normalizePosition(player.position)].filter(Boolean))] };
 }
 
-export async function savePerformances(matchId: string, performances: any[]) {
+export async function savePerformances(matchId: string, performances: PerformanceInput[]) {
   const match = await prisma.match.findUnique({ where: { id: matchId }, select: { id: true } });
   if (!match) throw notFound("Match");
   const ids = performances.map((p) => p.playerId);
@@ -77,7 +96,7 @@ export async function savePositions(playerId: string, positions: string[]) {
   return { playerId, positions };
 }
 
-export async function saveAvailability(matchId: string, players: any[]) {
+export async function saveAvailability(matchId: string, players: AvailabilityInput[]) {
   if (!(await prisma.match.findUnique({ where: { id: matchId }, select: { id: true } }))) throw notFound("Match");
   const ids = players.map((p) => p.playerId);
   if (await prisma.player.count({ where: { id: { in: ids }, isActive: true } }) !== ids.length) throw badRequest("One or more selected players are unavailable");
@@ -88,7 +107,7 @@ export async function saveAvailability(matchId: string, players: any[]) {
   return { saved: players.length };
 }
 
-export async function addSetPiece(matchId: string, event: any) {
+export async function addSetPiece(matchId: string, event: SetPieceInput) {
   if (!(await prisma.match.findUnique({ where: { id: matchId }, select: { id: true } }))) throw notFound("Match");
   const player = await prisma.player.findFirst({ where: { id: event.ourPlayerId, isActive: true }, select: { id: true } });
   if (!player) throw badRequest("Select an active player from your team");
@@ -158,15 +177,15 @@ export async function getRecommendation(matchId: string, formation: string) {
   };
 }
 
-export async function saveSquadPlan(matchId: string, input: any) {
+export async function saveSquadPlan(matchId: string, input: SquadPlanInput) {
   const rec = await getRecommendation(matchId, input.formation);
-  const ids = [...input.starters.map((p: any) => p.playerId), ...input.substitutes];
+  const ids = [...input.starters.map((p) => p.playerId), ...input.substitutes];
   if (input.substitutes.length > 14) throw badRequest("A match squad can include up to 14 substitutes");
-  const blocked = new Set(rec.excluded.map((p: any) => p.playerId));
-  if (ids.some((id) => blocked.has(id)) || ids.some((id) => !rec.eligiblePlayers.some((p: any) => p.id === id))) throw badRequest("Squad contains unavailable or inactive players");
-  const recommended = rec.starters.map((s: any) => s.player?.id ?? null);
-  const recommendedSubs = rec.substitutes.map((p: any) => p.id);
-  const changed = input.starters.some((p: any, i: number) => p.playerId !== recommended[i]) || JSON.stringify(input.substitutes) !== JSON.stringify(recommendedSubs);
+  const blocked = new Set(rec.excluded.map((p) => p.playerId));
+  if (ids.some((id) => blocked.has(id)) || ids.some((id) => !rec.eligiblePlayers.some((p) => p.id === id))) throw badRequest("Squad contains unavailable or inactive players");
+  const recommended = rec.starters.map((s) => s.player?.id ?? null);
+  const recommendedSubs = rec.substitutes.map((p) => p.id);
+  const changed = input.starters.some((p, i) => p.playerId !== recommended[i]) || JSON.stringify(input.substitutes) !== JSON.stringify(recommendedSubs);
   if (changed && !input.overrideReason?.trim()) throw badRequest("Add a reason when changing the recommended starting XI");
   return prisma.$transaction(async (tx) => {
     const plan = await tx.squadPlan.upsert({ where: { matchId }, create: { matchId, ...input }, update: input });

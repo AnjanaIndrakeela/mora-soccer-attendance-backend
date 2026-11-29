@@ -13,6 +13,11 @@ export const env = {
   isProduction: nodeEnv === "production",
   port: Number(process.env.PORT ?? 8000),
   clientUrl: process.env.CLIENT_URL ?? "http://localhost:3000",
+  googleFormsScriptUrl: process.env.GOOGLE_FORMS_SCRIPT_URL,
+  googleFormsWebhookSecret: process.env.GOOGLE_FORMS_WEBHOOK_SECRET,
+  publicApiUrl: process.env.PUBLIC_API_URL,
+  /** OAuth client ID for "Sign in with Google". Google sign-in is disabled when unset. */
+  googleClientId: process.env.GOOGLE_CLIENT_ID,
   databaseUrl: required("DATABASE_URL"),
   jwtSecret: required("JWT_SECRET"),
   qrTokenSecret: required("QR_TOKEN_SECRET"),

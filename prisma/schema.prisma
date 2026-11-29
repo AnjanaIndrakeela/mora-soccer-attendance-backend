@@ -48,7 +48,10 @@ enum MatchResult {
 model User {
   id                String    @id @default(cuid())
   email             String    @unique
-  passwordHash      String
+  /// Null for accounts created with Google sign-in that never set a password.
+  passwordHash      String?
+  /// Google account subject ("sub" claim), set when the user signs up or logs in with Google.
+  googleId          String?   @unique
   role              Role      @default(PLAYER)
   playerId          String?   @unique
   player            Player?   @relation(fields: [playerId], references: [id], onDelete: SetNull)
@@ -59,6 +62,7 @@ model User {
   updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
 
   passwordResetTokens PasswordResetToken[]
+  notifications       Notification[]
   sessionsCreated     Session[]            @relation("SessionCreatedBy")
   attendanceReviewed  AttendanceRecord[]   @relation("AttendanceReviewedBy")
 }
@@ -91,6 +95,9 @@ model Player {
   contactNo     String?
   profilePicUrl String?
   isActive      Boolean   @default(true)
+  /// Created by a player's own sign-up rather than by an admin. Stays inactive until an admin confirms
+  /// the account; rejecting that sign-up deletes the entry.
+  selfRegistered Boolean  @default(false)
   joinedAt      DateTime  @default(now()) @db.Timestamptz(3)
   createdAt     DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime  @updatedAt @db.Timestamptz(3)
@@ -114,6 +121,8 @@ model Session {
   type        SessionType
   status      SessionStatus @default(SCHEDULED)
   qrToken     String?       @unique
+  googleFormId String?      @unique
+  googleFormUrl String?
   createdById String?
   createdBy   User?         @relation("SessionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt   DateTime      @default(now()) @db.Timestamptz(3)
@@ -132,6 +141,9 @@ model AttendanceRecord {
   playerId     String
   player       Player           @relation(fields: [playerId], references: [id], onDelete: Cascade)
   status       AttendanceStatus @default(PENDING)
+  reportedPresent Boolean?
+  specialNote  String?          @db.Text
+  googleFormResponseId String?  @unique
   scannedAt    DateTime?        @db.Timestamptz(3)
   reviewedAt   DateTime?        @db.Timestamptz(3)
   reviewedById String?
@@ -285,4 +297,27 @@ model SquadPlan {
   substitutes    Json
   overrideReason String?
   updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+}
+
+enum NotificationKind {
+  SESSION_CREATED
+  SESSION_UPDATED
+  SESSION_CANCELLED
+}
+
+/// In-app notice for a player. Stores the session's details at the time of the change (not a foreign key),
+/// so a notice about a cancelled session survives the session's deletion. The frontend formats the text.
+model Notification {
+  id          String           @id @default(cuid())
+  userId      String
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind        NotificationKind
+  sessionId   String?
+  sessionType SessionType?
+  startTime   DateTime?        @db.Timestamptz(3)
+  endTime     DateTime?        @db.Timestamptz(3)
+  readAt      DateTime?        @db.Timestamptz(3)
+  createdAt   DateTime         @default(now()) @db.Timestamptz(3)
+
+  @@index([userId, createdAt])
 }

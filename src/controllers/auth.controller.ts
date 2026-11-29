@@ -8,7 +8,7 @@ function startSession(res: Response, userId: string) {
 }
 
 export async function register(req: Request, res: Response) {
-  const user = await authService.register(req.body);
+  const user = await authService.register(req.body, req.file);
   startSession(res, user.id);
   res.status(201).json({ user });
 }
@@ -17,6 +17,18 @@ export async function login(req: Request, res: Response) {
   const user = await authService.login(req.body);
   startSession(res, user.id);
   res.json({ user });
+}
+
+export async function googleLogin(req: Request, res: Response) {
+  const user = await authService.loginWithGoogle(req.body.credential);
+  startSession(res, user.id);
+  res.json({ user });
+}
+
+export async function googleRegister(req: Request, res: Response) {
+  const user = await authService.registerWithGoogle(req.body, req.file);
+  startSession(res, user.id);
+  res.status(201).json({ user });
 }
 
 export function logout(_req: Request, res: Response) {

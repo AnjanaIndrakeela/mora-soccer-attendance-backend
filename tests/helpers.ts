@@ -66,4 +66,24 @@ export async function createSession(startsInMinutes: number, durationMinutes = 9
   return prisma.session.update({ where: { id: session.id }, data: { qrToken } });
 }
 
+/** A 1x1 PNG, enough for the photo upload (stored inline when Cloudinary isn't configured). */
+export const PHOTO = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+/** The profile a player enters at sign-up. */
+export const signupProfile = (indexNo: string, overrides: Record<string, string> = {}) => ({
+  indexNo,
+  name: "Kasun Perera",
+  jerseyNumber: "7",
+  position: "ST",
+  birthday: "2003-04-12",
+  batch: "22",
+  ...overrides,
+});
+
+/** Sends sign-up fields as multipart form data, with a profile photo unless `photo` is false. */
+export function sendSignup(req: request.Test, fields: Record<string, string>, photo = true) {
+  for (const [key, value] of Object.entries(fields)) req.field(key, value);
+  return photo ? req.attach("profilePic", PHOTO, { filename: "me.png", contentType: "image/png" }) : req;
+}
+
 export { prisma };

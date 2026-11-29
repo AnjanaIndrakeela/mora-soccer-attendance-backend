@@ -1,7 +1,7 @@
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import app from "../src/app.js";
-import { createAdmin, createPlayer, createPlayerUser, createSession, prisma, resetDatabase } from "./helpers.js";
+import { createAdmin, createPlayer, createPlayerUser, createSession, prisma, resetDatabase, sendSignup, signupProfile } from "./helpers.js";
 
 beforeEach(resetDatabase);
 afterAll(() => prisma.$disconnect());
@@ -23,9 +23,12 @@ describe("making a player a manager", () => {
   it("ignores a role sent at sign-up: everyone signs up as a player", async () => {
     const player = await createPlayer({ batch: "22" });
 
-    const res = await request(app)
-      .post("/auth/register")
-      .send({ email: "p@test.lk", password: "password123", indexNo: player.indexNo, role: "MANAGER" });
+    const res = await sendSignup(request(app).post("/auth/register"), {
+      email: "p@test.lk",
+      password: "password123",
+      ...signupProfile(player.indexNo),
+      role: "MANAGER",
+    });
 
     expect(res.status).toBe(201);
     expect(res.body.user.role).toBe("PLAYER");
@@ -70,8 +73,8 @@ describe("making a player a manager", () => {
     const userId = await userIdOf(player.id);
 
     expect((await agent.patch(`/users/${userId}/role`).send({ role: "MANAGER" })).status).toBe(403);
-    const profile = await agent.get(`/players/${player.id}`).expect(200);
-    expect(profile.body.account).toBeUndefined();
+    // Players don't browse team data at all; they submit attendance through the Google Form.
+    await agent.get(`/players/${player.id}`).expect(403);
 
     const adminUser = await prisma.user.findFirstOrThrow({ where: { role: "ADMIN" } });
     expect((await admin.patch(`/users/${adminUser.id}/role`).send({ role: "PLAYER" })).status).toBe(400);

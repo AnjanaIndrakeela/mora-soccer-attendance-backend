@@ -9,7 +9,7 @@ import * as recommendations from "../controllers/recommendation.controller.js";
 
 const router = Router();
 
-router.use(requireAuth);
+router.use(requireAuth, requireRole("ADMIN", "MANAGER"));
 
 router.get("/", players.list);
 router.get("/:id/performance", recommendations.playerPerformance);

@@ -189,15 +189,18 @@ describe("review and finalize", () => {
 });
 
 describe("access control", () => {
-  it("prevents players from managing sessions and hides other players' private data", async () => {
+  it("keeps players out of staff routes and hides private data from managers", async () => {
     const { agent } = await createPlayerUser();
+    const { agent: manager } = await createPlayerUser({ role: "MANAGER", batch: "22" });
     const other = await createPlayer();
     const session = await createSession(-10);
 
     await agent.get(`/sessions/${session.id}/qr`).expect(403);
     await agent.post(`/sessions/${session.id}/end`).expect(403);
+    await agent.get(`/players/${other.id}`).expect(403);
+    await agent.get("/stats/dashboard").expect(403);
 
-    const { body } = await agent.get(`/players/${other.id}`).expect(200);
+    const { body } = await manager.get(`/players/${other.id}`).expect(200);
     expect(body).not.toHaveProperty("contactNo");
     expect(body).not.toHaveProperty("birthday");
   });

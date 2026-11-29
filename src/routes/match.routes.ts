@@ -10,7 +10,7 @@ import { requireRole } from "../middleware/auth.middleware.js";
 /** Matches outside a tournament (friendlies) and edits to any match. */
 const router = Router();
 
-router.use(requireAuth);
+router.use(requireAuth, requireRole("ADMIN", "MANAGER"));
 
 router.get("/", tournaments.listMatches);
 router.get("/:id", tournaments.getMatch);

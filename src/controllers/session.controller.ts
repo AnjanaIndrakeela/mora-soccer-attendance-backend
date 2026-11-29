@@ -1,7 +1,10 @@
 import type { Request, Response } from "express";
 import { currentUser } from "../middleware/auth.middleware.js";
-import { attendPreviewQuery, sessionListQuery } from "../schemas/index.js";
+import { attendPreviewQuery, googleFormAttendanceSchema, sessionListQuery } from "../schemas/index.js";
 import * as sessionService from "../services/session.service.js";
+import { env } from "../config/env.js";
+import { timingSafeEqual } from "node:crypto";
+import { unauthorized } from "../lib/http-error.js";
 
 type IdParams = Request<{ id: string }>;
 
@@ -62,4 +65,16 @@ export async function attendPreview(req: Request<{ sessionId: string }>, res: Re
 
 export async function attend(req: Request, res: Response) {
   res.status(201).json(await sessionService.attend(currentUser(req), req.body.sessionId, req.body.token));
+}
+
+export async function googleFormWebhook(req: Request, res: Response) {
+  const supplied = req.header("x-google-forms-secret") ?? "";
+  const expected = env.googleFormsWebhookSecret ?? "";
+  if (!expected || supplied.length !== expected.length || !timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) throw unauthorized();
+  res.status(201).json(await sessionService.importGoogleFormAttendance(googleFormAttendanceSchema.parse(req.body)));
+}
+
+export async function googleFormAccess(req: Request<{ sessionId: string }>, res: Response) {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(await sessionService.getGoogleFormAccess(req.params.sessionId));
 }

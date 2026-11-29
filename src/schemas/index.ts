@@ -11,14 +11,26 @@ const password = z.string().min(8, "Password must be at least 8 characters").max
 const email = z.email("Enter a valid email").trim().toLowerCase();
 
 // ---- Auth ----
-export const registerSchema = z.object({
-  email,
-  password,
-  indexNo: z.string().trim().min(1, "Index number is required").toUpperCase(),
-});
+const indexNo = z.string().trim().min(1, "Index number is required").max(40).toUpperCase();
+/** Profile a player enters at sign-up (sent as multipart form fields, with the photo as `profilePic`). */
+const signupProfile = {
+  indexNo,
+  name: z.string().trim().min(1, "Name is required").max(120),
+  // Blank must fail, not coerce to 0.
+  jerseyNumber: z.preprocess((v) => (v === "" || v == null ? undefined : v), z.coerce.number({ error: "Jersey number is required" }).int("Jersey number must be a whole number").min(0).max(999)),
+  position: z.enum(["GK", "CB", "LB", "RB", "DM", "CM", "AM", "LW", "RW", "ST"], { error: "Choose your playing position" }),
+  birthday: z.coerce.date({ error: "Birthday is required" }).refine((d) => d < new Date(), "Birthday must be in the past"),
+  batch: z.string().trim().min(1, "Batch is required").max(40),
+};
+export const registerSchema = z.object({ email, password, ...signupProfile });
 export const loginSchema = z.object({ email, password: z.string().min(1, "Password is required") });
+const googleCredential = z.string().min(1, "Google credential is required").max(4096);
+export const googleLoginSchema = z.object({ credential: googleCredential });
+export const googleRegisterSchema = z.object({ credential: googleCredential, ...signupProfile });
 export const forgotPasswordSchema = z.object({ email });
 export const resetPasswordSchema = z.object({ token: z.string().min(1), password });
+
+export const notificationListQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30) });
 
 // ---- Users ----
 export const userRoleSchema = z.object({ role: z.enum(["PLAYER", "MANAGER"]) });
@@ -64,6 +76,14 @@ export const sessionListQuery = z.object({
 });
 export const attendPreviewQuery = z.object({ t: z.string().min(1, "This QR code is missing its check-in code") });
 export const attendSchema = z.object({ sessionId: z.string().min(1), token: z.string().min(1) });
+export const googleFormAttendanceSchema = z.object({
+  formId: z.string().min(1),
+  responseId: z.string().min(1),
+  indexNo: z.string().trim().min(1).max(40).toUpperCase(),
+  presence: z.enum(["Present", "Absent"]),
+  specialNote: z.string().trim().max(2000).optional().default(""),
+  submittedAt: z.coerce.date(),
+});
 export const reviewSchema = z.object({ status: z.enum(["APPROVED", "REJECTED", "ABSENT"]) });
 export const manualAttendanceSchema = z.object({
   playerId: z.string().min(1),

@@ -6,7 +6,7 @@ import { manualAttendanceSchema, sessionCreateSchema, sessionUpdateSchema } from
 
 const router = Router();
 
-router.use(requireAuth);
+router.use(requireAuth, requireRole("ADMIN", "MANAGER"));
 
 router.get("/", sessions.list);
 router.get("/:id", sessions.get);

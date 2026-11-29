@@ -3,7 +3,9 @@ import { env } from "../config/env.js";
 import type { AttendanceStatus, Role, Session, SessionStatus, SessionType } from "../generated/prisma/client.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
-import { isPastScanWindow, isWithinScanWindow, signQrToken, verifyQrToken } from "../lib/qr-token.js";
+import { attendanceWindow, isPastScanWindow, isWithinScanWindow, signQrToken, verifyQrToken } from "../lib/qr-token.js";
+import { notifySessionChange } from "./notification.service.js";
+import { closeAttendanceForm, createAttendanceForm, openAttendanceForm, rescheduleAttendanceForm } from "./google-forms.service.js";
 
 export interface SessionInput {
   date: Date;
@@ -48,7 +50,7 @@ async function countsBySession(sessionIds: string[]) {
 }
 
 function toDto(session: Session, counts: Counts = emptyCounts()) {
-  const { qrToken: _qrToken, ...rest } = session;
+  const { qrToken: _qrToken, googleFormId: _googleFormId, googleFormUrl: _googleFormUrl, ...rest } = session;
   const total = counts.PENDING + counts.APPROVED + counts.REJECTED + counts.ABSENT;
   return {
     ...rest,
@@ -80,6 +82,7 @@ export async function createSession(input: SessionInput, createdById: string) {
 
   const session = await prisma.$transaction(async (tx) => {
     const created = await tx.session.create({ data: { ...input, createdById } });
+    await notifySessionChange(tx, "SESSION_CREATED", created);
     return tx.session.update({ where: { id: created.id }, data: { qrToken: signQrToken(created.id, created.endTime) } });
   });
   return toDto(session);
@@ -93,28 +96,89 @@ export async function updateSession(id: string, input: Partial<SessionInput>) {
   const endTime = input.endTime ?? current.endTime;
   if (endTime <= startTime) throw badRequest("End time must be after start time");
 
-  // Re-sign so the QR expires with the new end time; previously shared QR codes stop working.
-  const session = await prisma.session.update({
-    where: { id },
-    data: { ...input, qrToken: input.endTime ? signQrToken(id, endTime) : undefined },
-  });
-  return getSession(session.id);
+  // The Google Form is rescheduled inside the transaction, so a failed Apps Script call rolls back
+  // the database change and a failed database write never leaves the form on a different schedule.
+  await prisma.$transaction(async (tx) => {
+    // Re-sign so the QR expires with the new end time; previously shared QR codes stop working.
+    const updated = await tx.session.update({
+      where: { id },
+      data: { ...input, qrToken: input.endTime ? signQrToken(id, endTime) : undefined },
+    });
+    const changed = updated.type !== current.type || +updated.startTime !== +current.startTime || +updated.endTime !== +current.endTime;
+    if (changed) await notifySessionChange(tx, "SESSION_UPDATED", updated);
+    if (current.googleFormId) {
+      openedForms.delete(current.googleFormId);
+      await rescheduleAttendanceForm({ formId: current.googleFormId, sessionId: current.id, startTime, endTime });
+    }
+  }, { timeout: APPS_SCRIPT_TX_TIMEOUT_MS });
+  return getSession(id);
+}
+
+/** Apps Script calls can take several seconds, longer than Prisma's default 5s transaction timeout. */
+const APPS_SCRIPT_TX_TIMEOUT_MS = 30_000;
+
+/**
+ * Forms this process has already opened for responses. The public gate is unauthenticated, so without this
+ * every page load would make an outbound Apps Script call. Rescheduling or closing a form removes its entry.
+ */
+const openedForms = new Map<string, Promise<unknown>>();
+
+function ensureFormOpen(formId: string) {
+  let pending = openedForms.get(formId);
+  if (!pending) {
+    pending = openAttendanceForm(formId).catch((error: unknown) => {
+      openedForms.delete(formId);
+      throw error;
+    });
+    openedForms.set(formId, pending);
+  }
+  return pending;
 }
 
 export async function deleteSession(id: string) {
-  await prisma.session.delete({ where: { id } });
+  const session = await getSessionOrThrow(id);
+  await prisma.$transaction(async (tx) => {
+    await tx.session.delete({ where: { id } });
+    await notifySessionChange(tx, "SESSION_CANCELLED", session);
+    if (session.googleFormId) {
+      openedForms.delete(session.googleFormId);
+      await closeAttendanceForm(session.googleFormId);
+    }
+  }, { timeout: APPS_SCRIPT_TX_TIMEOUT_MS });
 }
 
 export async function getSessionQr(id: string) {
-  const session = await getSessionOrThrow(id);
-  if (!session.qrToken) throw conflict("This session has no QR code");
+  let session = await getSessionOrThrow(id);
+  const qrToken = session.qrToken;
+  if (!qrToken) throw conflict("This session has no QR code");
 
-  const url = `${env.clientUrl}/attend/${session.id}?t=${encodeURIComponent(session.qrToken)}`;
+  if (!session.googleFormId) {
+    const form = await createAttendanceForm({ sessionId: session.id, startTime: session.startTime, endTime: session.endTime });
+    if (form?.formId && form.responderUrl) {
+      session = await prisma.session.update({ where: { id }, data: { googleFormId: form.formId, googleFormUrl: form.responderUrl } });
+    }
+  }
+
+  const url = session.googleFormUrl
+    ? `${env.clientUrl}/attendance-form/${session.id}`
+    : `${env.clientUrl}/attend/${session.id}?t=${encodeURIComponent(qrToken)}`;
   const [pngDataUrl, svg] = await Promise.all([
     QRCode.toDataURL(url, { width: 1024, margin: 2, errorCorrectionLevel: "M" }),
     QRCode.toString(url, { type: "svg", margin: 2, errorCorrectionLevel: "M" }),
   ]);
   return { url, pngDataUrl, svg, status: effectiveStatus(session), startTime: session.startTime, endTime: session.endTime };
+}
+
+/** Public gate used by QR/link landing page; do not reveal Google's responder URL until the window opens. */
+export async function getGoogleFormAccess(sessionId: string) {
+  const session = await prisma.session.findUnique({ where: { id: sessionId }, select: { googleFormId: true, googleFormUrl: true, startTime: true, endTime: true, type: true } });
+  if (!session?.googleFormUrl) throw notFound("Session attendance form");
+  const { opensAt, closesAt } = attendanceWindow(session);
+  const now = Date.now();
+  if (now < opensAt.getTime()) return { available: false, ended: false, opensAt, closesAt, type: session.type, startTime: session.startTime, endTime: session.endTime };
+  if (now > closesAt.getTime()) return { available: false, ended: true, opensAt, closesAt, type: session.type, startTime: session.startTime, endTime: session.endTime };
+  if (session.googleFormId) await ensureFormOpen(session.googleFormId);
+  return { available: true, url: session.googleFormUrl };
 }
 
 export async function endSession(id: string) {
@@ -152,6 +216,9 @@ export async function listSessionAttendance(id: string, reviewer: Reviewer) {
     select: {
       id: true,
       status: true,
+      reportedPresent: true,
+      specialNote: true,
+      googleFormResponseId: true,
       scannedAt: true,
       reviewedAt: true,
       reviewedBy: { select: { id: true, email: true } },
@@ -182,10 +249,12 @@ export async function setPlayerAttendance(sessionId: string, playerId: string, s
 
 export async function reviewAttendance(recordId: string, status: "APPROVED" | "REJECTED" | "ABSENT", reviewer: Reviewer) {
   const scope = await reviewScope(reviewer);
+  const submitted = await prisma.attendanceRecord.findUnique({ where: { id: recordId }, select: { reportedPresent: true } });
+  if (!submitted) throw notFound("Attendance record");
   if (scope) {
     const record = await prisma.attendanceRecord.findUnique({
       where: { id: recordId },
-      select: { playerId: true, player: { select: { batch: true } }, session: { select: { status: true } } },
+      select: { playerId: true, reportedPresent: true, player: { select: { batch: true } }, session: { select: { status: true } } },
     });
     if (!record) throw notFound("Attendance record");
     if (record.playerId === scope.playerId) throw forbidden("You can't review your own attendance");
@@ -195,18 +264,25 @@ export async function reviewAttendance(recordId: string, status: "APPROVED" | "R
 
   return prisma.attendanceRecord.update({
     where: { id: recordId },
-    data: { status, reviewedAt: new Date(), reviewedById: reviewer.id },
+    data: { status: status === "APPROVED" && submitted.reportedPresent === false ? "ABSENT" : status, reviewedAt: new Date(), reviewedById: reviewer.id },
     select: { id: true, status: true, reviewedAt: true, sessionId: true },
   });
 }
 
 export async function approveAllPending(sessionId: string, reviewerId: string) {
   await getSessionOrThrow(sessionId);
-  const { count } = await prisma.attendanceRecord.updateMany({
-    where: { sessionId, status: "PENDING" },
-    data: { status: "APPROVED", reviewedAt: new Date(), reviewedById: reviewerId },
-  });
-  return { approved: count };
+  const reviewed = { reviewedAt: new Date(), reviewedById: reviewerId };
+  const [present, absent] = await prisma.$transaction([
+    prisma.attendanceRecord.updateMany({
+      where: { sessionId, status: "PENDING", OR: [{ reportedPresent: true }, { reportedPresent: null }] },
+      data: { ...reviewed, status: "APPROVED" },
+    }),
+    prisma.attendanceRecord.updateMany({
+      where: { sessionId, status: "PENDING", reportedPresent: false },
+      data: { ...reviewed, status: "ABSENT" },
+    }),
+  ]);
+  return { approved: present.count + absent.count };
 }
 
 /** Marks every eligible active player without a record ABSENT and locks the session into the stats. */
@@ -241,6 +317,7 @@ type CheckInUser = { playerId: string | null; playerConfirmedAt: Date | null };
  * An invalid token throws; every other problem is returned as `blocked` so the scan page can still show the session.
  */
 async function checkInState(user: CheckInUser, sessionId: string, token: string) {
+  if (env.googleFormsScriptUrl) throw badRequest("Use this session's Google Form to submit attendance");
   const session = await prisma.session.findUnique({ where: { id: sessionId } });
   if (!session || !session.qrToken || token !== session.qrToken || !verifyQrToken(token, sessionId)) {
     throw badRequest("This QR code is invalid or has expired");
@@ -292,4 +369,39 @@ export async function attend(user: CheckInUser, sessionId: string, token: string
     prisma.session.updateMany({ where: { id: sessionId, status: "SCHEDULED" }, data: { status: "ACTIVE" } }),
   ]);
   return { record, session, player: { name: player!.name } };
+}
+
+/** Persists an authenticated Apps Script form submission as a manager-reviewable pending record. */
+export async function importGoogleFormAttendance(input: {
+  formId: string; responseId: string; indexNo: string; presence: "Present" | "Absent"; specialNote: string; submittedAt: Date;
+}) {
+  const prior = await prisma.attendanceRecord.findUnique({ where: { googleFormResponseId: input.responseId }, select: { id: true, status: true } });
+  if (prior) return { duplicate: true, record: prior };
+
+  const session = await prisma.session.findUnique({ where: { googleFormId: input.formId } });
+  if (!session) throw notFound("Google Form session");
+  const { opensAt, closesAt } = attendanceWindow(session);
+  if (input.submittedAt < opensAt || input.submittedAt > closesAt) {
+    throw badRequest("This session form was submitted outside its attendance window");
+  }
+
+  const player = await prisma.player.findUnique({ where: { indexNo: input.indexNo }, select: { id: true, isActive: true } });
+  if (!player?.isActive) throw badRequest("No active player has that index number");
+
+  const existing = await prisma.attendanceRecord.findUnique({ where: { sessionId_playerId: { sessionId: session.id, playerId: player.id } }, select: { id: true } });
+  if (existing) throw conflict("Attendance has already been submitted for this player and session");
+
+  const record = await prisma.attendanceRecord.create({
+    data: {
+      sessionId: session.id,
+      playerId: player.id,
+      status: "PENDING",
+      reportedPresent: input.presence === "Present",
+      specialNote: input.specialNote || null,
+      googleFormResponseId: input.responseId,
+      scannedAt: input.submittedAt,
+    },
+    select: { id: true, status: true },
+  });
+  return { duplicate: false, record };
 }
