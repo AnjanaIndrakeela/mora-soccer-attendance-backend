@@ -1,0 +1,390 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// All instants are stored as timestamptz (UTC); display in the team's local timezone.
+
+enum Role {
+  ADMIN
+  /// A player who can also review check-ins from players in their own batch.
+  MANAGER
+  PLAYER
+}
+
+enum SessionType {
+  PRACTICE
+  FITNESS
+  MATCH_PREP
+  OTHER
+}
+
+enum SessionStatus {
+  SCHEDULED
+  ACTIVE
+  ENDED
+  FINALIZED
+}
+
+enum AttendanceStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  ABSENT
+}
+
+/// Sessions and matches a manager creates wait for an admin; admin-created ones start APPROVED.
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum BatchListStatus {
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum MatchResult {
+  WIN
+  DRAW
+  LOSS
+}
+
+/// Login account. Linked to a roster entry (Player) once the player claims it.
+model User {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  /// Null for accounts created with Google sign-in that never set a password.
+  passwordHash      String?
+  /// Google account subject ("sub" claim), set when the user signs up or logs in with Google.
+  googleId          String?   @unique
+  role              Role      @default(PLAYER)
+  playerId          String?   @unique
+  player            Player?   @relation(fields: [playerId], references: [id], onDelete: SetNull)
+  /// Set when an admin confirms the user's claim on their roster entry; required to scan QR codes
+  /// and, for managers, to review attendance.
+  playerConfirmedAt DateTime? @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+
+  passwordResetTokens PasswordResetToken[]
+  notifications       Notification[]
+  sessionsCreated     Session[]             @relation("SessionCreatedBy")
+  sessionsReviewed    Session[]             @relation("SessionApprovalReviewedBy")
+  matchesCreated      Match[]               @relation("MatchCreatedBy")
+  matchesReviewed     Match[]               @relation("MatchApprovalReviewedBy")
+  batchListsSubmitted BatchAttendanceList[] @relation("BatchListSubmittedBy")
+  batchListsReviewed  BatchAttendanceList[] @relation("BatchListReviewedBy")
+  attendanceReviewed  AttendanceRecord[]    @relation("AttendanceReviewedBy")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([userId])
+}
+
+/// Roster entry created by an admin. Soft-deleted via isActive.
+model Player {
+  id             String    @id @default(cuid())
+  name           String
+  indexNo        String    @unique
+  jerseyNumber   Int?
+  position       String?
+  heightCm       Int?
+  weightKg       Int?
+  birthday       DateTime? @db.Date
+  batch          String?
+  department     String?
+  faculty        String?
+  contactNo      String?
+  profilePicUrl  String?
+  isActive       Boolean   @default(true)
+  /// Created by a player's own sign-up rather than by an admin. Stays inactive until an admin confirms
+  /// the account; rejecting that sign-up deletes the entry.
+  selfRegistered Boolean   @default(false)
+  joinedAt       DateTime  @default(now()) @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  user              User?
+  attendanceRecords AttendanceRecord[]
+  matchAppearances  MatchAppearance[]
+  manOfTheMatch     Match[]              @relation("ManOfTheMatch")
+  positions         PlayerPosition[]
+  availabilities    PlayerAvailability[]
+  setPieceEvents    SetPieceEvent[]
+
+  @@index([isActive])
+}
+
+model Session {
+  id                   String         @id @default(cuid())
+  date                 DateTime       @db.Date
+  startTime            DateTime       @db.Timestamptz(3)
+  endTime              DateTime       @db.Timestamptz(3)
+  type                 SessionType
+  status               SessionStatus  @default(SCHEDULED)
+  qrToken              String?        @unique
+  googleFormId         String?        @unique
+  googleFormUrl        String?
+  createdById          String?
+  createdBy            User?          @relation("SessionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvalStatus       ApprovalStatus @default(APPROVED)
+  /// The admin's reason when a manager's request is rejected.
+  rejectionReason      String?
+  approvalReviewedAt   DateTime?      @db.Timestamptz(3)
+  approvalReviewedById String?
+  approvalReviewedBy   User?          @relation("SessionApprovalReviewedBy", fields: [approvalReviewedById], references: [id], onDelete: SetNull)
+  createdAt            DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime       @updatedAt @db.Timestamptz(3)
+
+  attendanceRecords AttendanceRecord[]
+  batchLists        BatchAttendanceList[]
+
+  @@index([date])
+  @@index([status])
+  @@index([approvalStatus])
+}
+
+model AttendanceRecord {
+  id                   String           @id @default(cuid())
+  sessionId            String
+  session              Session          @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  playerId             String
+  player               Player           @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  status               AttendanceStatus @default(PENDING)
+  reportedPresent      Boolean?
+  specialNote          String?          @db.Text
+  googleFormResponseId String?          @unique
+  scannedAt            DateTime?        @db.Timestamptz(3)
+  reviewedAt           DateTime?        @db.Timestamptz(3)
+  reviewedById         String?
+  reviewedBy           User?            @relation("AttendanceReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  createdAt            DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime         @updatedAt @db.Timestamptz(3)
+
+  // The unique index also serves lookups by sessionId.
+  @@unique([sessionId, playerId])
+  @@index([sessionId, status])
+  @@index([playerId])
+}
+
+model Tournament {
+  id          String    @id @default(cuid())
+  name        String
+  venue       String?
+  startDate   DateTime  @db.Timestamptz(3)
+  endDate     DateTime? @db.Timestamptz(3)
+  description String?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+
+  matches Match[]
+
+  @@index([startDate])
+}
+
+/// A played or scheduled match. tournamentId is null for friendlies.
+model Match {
+  id                   String         @id @default(cuid())
+  tournamentId         String?
+  tournament           Tournament?    @relation(fields: [tournamentId], references: [id], onDelete: SetNull)
+  opponent             String
+  date                 DateTime       @db.Timestamptz(3)
+  result               MatchResult?
+  scoreFor             Int?
+  scoreAgainst         Int?
+  formation            String?
+  manOfTheMatchId      String?
+  manOfTheMatch        Player?        @relation("ManOfTheMatch", fields: [manOfTheMatchId], references: [id], onDelete: SetNull)
+  createdById          String?
+  createdBy            User?          @relation("MatchCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  approvalStatus       ApprovalStatus @default(APPROVED)
+  /// The admin's reason when a manager's request is rejected.
+  rejectionReason      String?
+  approvalReviewedAt   DateTime?      @db.Timestamptz(3)
+  approvalReviewedById String?
+  approvalReviewedBy   User?          @relation("MatchApprovalReviewedBy", fields: [approvalReviewedById], references: [id], onDelete: SetNull)
+  createdAt            DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime       @updatedAt @db.Timestamptz(3)
+
+  appearances    MatchAppearance[]
+  availabilities PlayerAvailability[]
+  setPieceEvents SetPieceEvent[]
+  squadPlan      SquadPlan?
+
+  @@index([tournamentId])
+  @@index([date])
+  @@index([manOfTheMatchId])
+  @@index([approvalStatus])
+}
+
+/// A player who played in a match, with the cards they received. Drives the points table.
+model MatchAppearance {
+  id            String   @id @default(cuid())
+  matchId       String
+  match         Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  playerId      String
+  player        Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  yellowCards   Int      @default(0)
+  redCards      Int      @default(0)
+  started       Boolean  @default(false)
+  substitute    Boolean  @default(false)
+  minutes       Int      @default(0)
+  goals         Int      @default(0)
+  shots         Int      @default(0)
+  shotsOnTarget Int      @default(0)
+  coachRating   Int?
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([matchId, playerId])
+  @@index([playerId])
+}
+
+model PlayerPosition {
+  id        String  @id @default(cuid())
+  playerId  String
+  player    Player  @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  position  String
+  isPrimary Boolean @default(false)
+
+  @@unique([playerId, position])
+  @@index([position])
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  DOUBTFUL
+  INJURED
+  SUSPENDED
+  ACADEMIC
+  PERSONAL
+  OTHER
+}
+
+model PlayerAvailability {
+  id        String             @id @default(cuid())
+  matchId   String
+  match     Match              @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  playerId  String
+  player    Player             @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  status    AvailabilityStatus
+  reason    String?
+  updatedAt DateTime           @updatedAt @db.Timestamptz(3)
+
+  @@unique([matchId, playerId])
+  @@index([playerId])
+}
+
+enum SetPieceTeamContext {
+  OUR_TEAM
+  OPPONENT
+}
+
+enum SetPieceType {
+  FREE_KICK
+  PENALTY
+}
+
+enum SetPieceOutcome {
+  GOAL
+  SAVED
+  MISSED
+  BLOCKED
+  CLEARED
+}
+
+model SetPieceEvent {
+  id          String              @id @default(cuid())
+  matchId     String
+  match       Match               @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  teamContext SetPieceTeamContext
+  type        SetPieceType
+  ourPlayerId String
+  ourPlayer   Player              @relation(fields: [ourPlayerId], references: [id], onDelete: Cascade)
+  xCoordinate Float?
+  yCoordinate Float?
+  shotZone    String?
+  outcome     SetPieceOutcome
+  createdAt   DateTime            @default(now()) @db.Timestamptz(3)
+
+  @@index([matchId, teamContext, type])
+  @@index([ourPlayerId, type])
+}
+
+model SquadPlan {
+  id             String   @id @default(cuid())
+  matchId        String   @unique
+  match          Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  formation      String
+  starters       Json
+  substitutes    Json
+  overrideReason String?
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+}
+
+enum NotificationKind {
+  SESSION_CREATED
+  SESSION_UPDATED
+  SESSION_CANCELLED
+  MATCH_CREATED
+}
+
+/// In-app notice for a player. Stores the session's details at the time of the change (not a foreign key),
+/// so a notice about a cancelled session survives the session's deletion. The frontend formats the text.
+model Notification {
+  id          String           @id @default(cuid())
+  userId      String
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind        NotificationKind
+  sessionId   String?
+  matchId     String?
+  /// For match notices: the opponent; startTime holds the kick-off.
+  opponent    String?
+  sessionType SessionType?
+  startTime   DateTime?        @db.Timestamptz(3)
+  endTime     DateTime?        @db.Timestamptz(3)
+  readAt      DateTime?        @db.Timestamptz(3)
+  createdAt   DateTime         @default(now()) @db.Timestamptz(3)
+
+  @@index([userId, createdAt])
+}
+
+/**
+ * A manager's reviewed attendance for their batch in one session, sent to the admin. Approving it marks the
+ * batch's no-shows absent and locks the batch; the session finalizes once every batch is approved.
+ */
+model BatchAttendanceList {
+  id            String          @id @default(cuid())
+  sessionId     String
+  session       Session         @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// Batch as the manager's roster entry spells it.
+  batch         String
+  /// Lower-cased, trimmed batch: batches are free text and compared case-insensitively.
+  batchKey      String
+  status        BatchListStatus @default(SUBMITTED)
+  note          String?
+  submittedById String?
+  submittedBy   User?           @relation("BatchListSubmittedBy", fields: [submittedById], references: [id], onDelete: SetNull)
+  submittedAt   DateTime        @default(now()) @db.Timestamptz(3)
+  reviewedById  String?
+  reviewedBy    User?           @relation("BatchListReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt    DateTime?       @db.Timestamptz(3)
+
+  @@unique([sessionId, batchKey])
+  @@index([status])
+}
