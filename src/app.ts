@@ -9,10 +9,11 @@ import routes from "./routes/index.js";
 const app = express();
 
 // Behind Render/Railway's proxy and the Next.js /api rewrite: needed for correct client IPs in rate limiting.
-app.set("trust proxy", 1);
+// TRUST_PROXY sets the hop count (see config/env.ts).
+app.set("trust proxy", env.trustProxy);
 
 app.use(helmet());
-app.use(cors({ origin: env.clientUrl, credentials: true }));
+app.use(cors({ origin: env.clientUrls, credentials: true }));
 app.use(express.json({ limit: "100kb" }));
 app.use(cookieParser());
 

@@ -219,12 +219,16 @@ docker-compose.yml   # Local PostgreSQL
 
 ## Deploying
 
-**Database (Neon or Supabase):** create a Postgres database and use its connection string as `DATABASE_URL`. For Neon, the pooled connection string works for the app, and migrations also run over it.
+Step-by-step free setup (frontend and backend on Vercel, database on Neon): see [DEPLOY.md](DEPLOY.md).
 
-**Backend (Render or Railway):**
-- Build command: `npm ci && npm run build && npm run db:deploy`
-- Start command: `npm start`
-- Env: `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET`, `QR_TOKEN_SECRET`, `CLIENT_URL` (the Vercel URL), `CLOUDINARY_*`, `RESEND_API_KEY`, `MAIL_FROM`
-- Create the first admin from the Render/Railway shell: `npm run create-admin -- coach@example.com <password>`
+- `vercel.json` deploys the API to Vercel as an Express app: build `npm run build && npm run db:deploy`, functions in `cle1` (next to Neon in us-east-2).
 
-**Render free tier:** the service sleeps when idle, and the first request can take 30+ seconds. Open the app a few minutes before practice, use Railway, or set up an uptime ping to `/health`.
+- `render.yaml` is an alternative Render Blueprint: build `npm ci --include=dev && npm run build && npm run db:deploy`, start `npm start`, health check `/health`.
+- `--include=dev` matters: with `NODE_ENV=production`, a plain `npm ci` skips Prisma and TypeScript, which the build needs.
+- `DIRECT_URL` (optional) is used for migrations instead of `DATABASE_URL`; set it to Neon's unpooled connection string.
+- **Your local `.env` now points at Neon**, not the Docker database. So `npm run db:migrate`, `db:reset` and `db:seed` run against Neon: `db:reset` and `db:seed` wipe it. To work against Docker again, swap in the commented-out local `DATABASE_URL` in `.env` and blank `DIRECT_URL`. `npm test` always uses the local `mora_soccer_test` database.
+- `CLIENT_URL` accepts a comma-separated list of origins for CORS; the first is used in QR and reset-email links.
+- `TRUST_PROXY` is the number of proxies in front of the API (default `1`). Use `2` when the Vercel frontend proxies `/api` here, so rate limits apply per user, not per Vercel server.
+- Create admins from your own machine with `DATABASE_URL` pointing at the hosted database: `npm run create-admin -- <email> <password>`.
+
+**If you use Render instead:** its free service sleeps when idle, and the first request can take 30+ seconds.

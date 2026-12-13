@@ -8,11 +8,27 @@ function required(name: string): string {
 
 const nodeEnv = process.env.NODE_ENV ?? "development";
 
+/** CLIENT_URL may list several origins, comma-separated (e.g. production plus a preview URL). The first is canonical. */
+const clientUrls = (process.env.CLIENT_URL ?? "http://localhost:3000")
+  .split(",")
+  .map((url) => url.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+
+/**
+ * Number of proxies in front of the app, so req.ip is the real client IP for rate limiting.
+ * 1 = Render's load balancer only. Set TRUST_PROXY=2 when the frontend (e.g. Vercel) proxies /api to this server.
+ */
+const trustProxy = Number(process.env.TRUST_PROXY ?? 1);
+
 export const env = {
   nodeEnv,
   isProduction: nodeEnv === "production",
   port: Number(process.env.PORT ?? 8000),
-  clientUrl: process.env.CLIENT_URL ?? "http://localhost:3000",
+  /** Canonical frontend URL, used in QR links and password-reset emails. */
+  clientUrl: clientUrls[0] ?? "http://localhost:3000",
+  /** Every origin allowed by CORS. */
+  clientUrls,
+  trustProxy: Number.isFinite(trustProxy) ? trustProxy : 1,
   googleFormsScriptUrl: process.env.GOOGLE_FORMS_SCRIPT_URL,
   googleFormsWebhookSecret: process.env.GOOGLE_FORMS_WEBHOOK_SECRET,
   publicApiUrl: process.env.PUBLIC_API_URL,

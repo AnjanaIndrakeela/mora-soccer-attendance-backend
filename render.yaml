@@ -1,0 +1,57 @@
+# Render Blueprint for the PitchLens API (free web service).
+# In Render: New > Blueprint, pick this repository, then fill in the values marked `sync: false`.
+services:
+  - type: web
+    name: pitchlens-api
+    runtime: node
+    plan: free
+    # Same AWS region as the Neon database (us-east-2, Ohio) to keep query latency low.
+    region: ohio
+    # --include=dev: NODE_ENV=production would otherwise skip Prisma and TypeScript, which the build needs.
+    buildCommand: npm ci --include=dev && npm run build && npm run db:deploy
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      # The frontend on Vercel proxies /api here, so requests pass Vercel and Render's load balancer.
+      - key: TRUST_PROXY
+        value: "2"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: QR_TOKEN_SECRET
+        generateValue: true
+      # Neon/Supabase pooled connection string (used by the app).
+      - key: DATABASE_URL
+        sync: false
+      # Neon/Supabase direct (unpooled) connection string (used only for migrations).
+      - key: DIRECT_URL
+        sync: false
+      # Your Vercel URL, e.g. https://pitchlens.vercel.app (no trailing slash). Comma-separate extra origins.
+      - key: CLIENT_URL
+        sync: false
+      # Optional but recommended: profile photo uploads fail in production without Cloudinary.
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      # Optional: without it, password-reset emails are only printed to the Render log.
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      # Optional: "Sign in with Google" (same client ID as the frontend's NEXT_PUBLIC_GOOGLE_CLIENT_ID).
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      # Optional: Google Forms attendance. PUBLIC_API_URL is this service's https://....onrender.com URL.
+      - key: PUBLIC_API_URL
+        sync: false
+      - key: GOOGLE_FORMS_SCRIPT_URL
+        sync: false
+      - key: GOOGLE_FORMS_WEBHOOK_SECRET
+        sync: false

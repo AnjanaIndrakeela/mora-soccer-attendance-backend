@@ -4,6 +4,8 @@ import { defineConfig } from "vitest/config";
 Object.assign(process.env, {
   NODE_ENV: "test",
   DATABASE_URL: process.env.TEST_DATABASE_URL ?? "postgresql://mora:mora@localhost:5432/mora_soccer_test?schema=public",
+  // Blank it so prisma.config.ts migrates the test database, not the DIRECT_URL (e.g. Neon) from .env.
+  DIRECT_URL: "",
   JWT_SECRET: "test-jwt-secret",
   QR_TOKEN_SECRET: "test-qr-secret",
   CLIENT_URL: "http://localhost:3000",
