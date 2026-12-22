@@ -1,4 +1,4 @@
-import { forbidden } from "../lib/http-error.js";
+import { badRequest, conflict, forbidden, notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
 import { getAttendanceSummaries } from "./player.service.js";
 import { effectiveStatus } from "./session.service.js";
@@ -29,6 +29,26 @@ export async function getMyProfile(user: Me) {
     },
   });
   return { ...player, confirmed: user.playerConfirmedAt !== null };
+}
+
+/** Active roster entries nobody has an account for yet. */
+export function listUnclaimedPlayers() {
+  return prisma.player.findMany({
+    where: { isActive: true, user: null },
+    orderBy: { name: "asc" },
+    select: { id: true, name: true, indexNo: true, jerseyNumber: true, batch: true },
+  });
+}
+
+/** Links an admin's account to the roster entry they play as (null unlinks). Admins need no confirmation. */
+export async function setMyPlayer(userId: string, playerId: string | null) {
+  if (playerId) {
+    const player = await prisma.player.findUnique({ where: { id: playerId }, select: { isActive: true, user: { select: { id: true } } } });
+    if (!player) throw notFound("Player");
+    if (player.user && player.user.id !== userId) throw conflict("Another account already uses this roster entry");
+    if (!player.isActive) throw badRequest("This roster entry is inactive. Reactivate it first.");
+  }
+  await prisma.user.update({ where: { id: userId }, data: { playerId, playerConfirmedAt: playerId ? new Date() : null } });
 }
 
 const UPCOMING_LIMIT = 8;

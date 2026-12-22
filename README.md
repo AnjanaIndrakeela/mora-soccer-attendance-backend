@@ -106,6 +106,7 @@ The backend must be reachable from Google's servers for response delivery. A loc
 
 ### Accounts
 - **Player** is a roster entry created by an admin. **User** is a login account. They are separate tables.
+- Admins and managers are players too. Managers are promoted from confirmed players, so they are already linked to a roster entry; an admin links their own with `PUT /me/player`. Their dashboard then shows their personal stats.
 - Sign-up requires an index number that is on the roster and not yet claimed. The account can log in straight away, but can't check in until an admin confirms the claim (`GET /users/pending`, `POST /users/:id/confirm`). Rejecting deletes the account so the entry can be claimed again.
 - **Google sign-in:** the frontend's Google button returns an ID token (`credential`), which the backend verifies with `google-auth-library` against `GOOGLE_CLIENT_ID`. Signing up with Google still needs a claimable index number and admin confirmation; the email comes from the Google account, which must be verified, and no password is stored (the user can set one later with "Forgot password"). Logging in with Google matches the linked Google account, or links Google to an existing account with the same verified email the first time. Unknown Google accounts get a 404 asking them to sign up first.
 - Login sets an httpOnly `token` cookie (JWT, 7 days, `SameSite=Lax`, `Secure` in production). The frontend proxies `/api/*` here, so the cookie is first-party.
@@ -140,6 +141,7 @@ Public routes: `/health`, `/auth/register|login|logout|forgot-password|reset-pas
 | --- | --- |
 | Health | `GET /health` |
 | Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/google` `{ credential }`, `POST /auth/google/register` `{ credential, indexNo }`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/forgot-password`, `POST /auth/reset-password` |
+| Me | `GET /me/profile`, `GET /me/home`, `GET /me/notifications`, `POST /me/notifications/read-all`, `POST /me/notifications/:id/read`, 🔒 `GET /me/player-options` (roster entries without an account), 🔒 `PUT /me/player` `{ playerId }` (the entry this admin plays as; `null` unlinks) |
 | Sign-ups 🔒 | `GET /users/pending`, `POST /users/:id/confirm`, `DELETE /users/:id` |
 | Players | `GET /players?sort=attendance\|points\|name\|number&limit=&search=&includeInactive=`, `GET /players/:id`, 🔒 `POST /players` (multipart, `profilePic`), 🔒 `PATCH /players/:id` (multipart), 🔒 `DELETE /players/:id` (soft delete) |
 | Sessions | `GET /sessions?limit=&status=`, `GET /sessions/:id`, 🔒 `POST /sessions`, 🔒 `PATCH /sessions/:id`, 🔒 `DELETE /sessions/:id`, 🔒 `GET /sessions/:id/qr`, 🔒 `POST /sessions/:id/end`, 🔒 `GET /sessions/:id/attendance`, 🔒 `POST /sessions/:id/attendance`, 🔒 `POST /sessions/:id/approve-all`, 🔒 `POST /sessions/:id/finalize` |

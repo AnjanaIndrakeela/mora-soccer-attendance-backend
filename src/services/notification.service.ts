@@ -5,7 +5,7 @@ import { prisma } from "../lib/prisma.js";
 type Db = Prisma.TransactionClient | typeof prisma;
 
 /**
- * Tells every confirmed, active player (managers included) about a change to an upcoming session.
+ * Tells every confirmed, active player (managers and admins who play included) about a change to an upcoming session.
  * Sessions that have already started are skipped, so admins back-filling or fixing past sessions
  * don't fill players' notifications.
  */
@@ -42,7 +42,7 @@ export async function notifyMatchCreated(db: Db, match: Pick<Match, "id" | "oppo
 
 function confirmedPlayers(db: Db) {
   return db.user.findMany({
-    where: { role: { in: ["PLAYER", "MANAGER"] }, playerConfirmedAt: { not: null }, player: { isActive: true } },
+    where: { playerConfirmedAt: { not: null }, player: { isActive: true } },
     select: { id: true },
   });
 }

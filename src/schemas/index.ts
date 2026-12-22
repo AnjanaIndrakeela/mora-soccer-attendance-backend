@@ -32,6 +32,9 @@ export const resetPasswordSchema = z.object({ token: z.string().min(1), password
 
 export const notificationListQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30) });
 
+/** The roster entry an admin plays as; null unlinks it. */
+export const myPlayerSchema = z.object({ playerId: z.string().min(1).max(60).nullable() });
+
 // ---- Approvals ----
 export const rejectRequestSchema = z.object({ reason: z.string().trim().min(1, "Give a reason so the manager can fix it").max(300) });
 export const batchApproveSchema = z.object({ batch: z.string().trim().min(1, "Batch is required").max(40) });

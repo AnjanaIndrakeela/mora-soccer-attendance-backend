@@ -21,6 +21,15 @@ export async function home(req: Request, res: Response) {
   res.json(await meService.getMyHome(confirmedPlayer(req)));
 }
 
+export async function playerOptions(_req: Request, res: Response) {
+  res.json(await meService.listUnclaimedPlayers());
+}
+
+export async function setPlayer(req: Request, res: Response) {
+  await meService.setMyPlayer(currentUser(req).id, req.body.playerId);
+  res.status(204).end();
+}
+
 export async function listNotifications(req: Request, res: Response) {
   const { limit } = notificationListQuery.parse(req.query);
   res.json(await notifications.listNotifications(confirmedPlayer(req).id, limit));
