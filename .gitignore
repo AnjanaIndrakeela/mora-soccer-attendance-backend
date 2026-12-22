@@ -36,3 +36,5 @@ Thumbs.db
 
 # Prisma generated client
 src/generated/
+.vercel
+.env*

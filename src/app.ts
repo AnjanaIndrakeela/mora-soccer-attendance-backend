@@ -1,3 +1,5 @@
+/// <reference path="./types/express.d.ts" />
+// Pulls in the global req.user type even when a bundler compiles from this entry (Vercel does).
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
