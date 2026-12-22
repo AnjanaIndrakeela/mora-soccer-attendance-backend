@@ -11,7 +11,7 @@ The browser only ever talks to the frontend. It forwards `/api/*` to the backend
 
 The backend's `vercel.json` runs its functions in `cle1` (Cleveland), next to the Neon database in AWS us-east-2 (Ohio), and runs the database migrations on every deploy.
 
-> **Live (22 Dec 2026):** frontend https://mora-soccer-attendance-frontend.vercel.app, backend https://mora-soccer-attendance-backend.vercel.app. Both projects deploy automatically when you push to `main`.
+> **Live (22 Dec 2026):** frontend https://morasoccertms.vercel.app (old address mora-soccer-attendance-frontend.vercel.app still works), backend https://mora-soccer-attendance-backend.vercel.app. Both projects deploy automatically when you push to `main`.
 
 > Prefer Render for the backend? `render.yaml` still works: see "Alternative: backend on Render" at the end.
 
