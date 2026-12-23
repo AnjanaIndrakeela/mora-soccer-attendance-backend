@@ -84,3 +84,16 @@ export async function rejectClaim(userId: string, actor: Actor) {
     ...(user.playerId && user.player?.selfRegistered ? [prisma.player.delete({ where: { id: user.playerId } })] : []),
   ]);
 }
+
+/**
+ * Permanently deletes a confirmed player's or manager's login. Their roster entry, attendance and match history
+ * stay, so signing up again with the same index number picks them back up.
+ */
+export async function deleteAccount(userId: string) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, playerId: true, playerConfirmedAt: true } });
+  if (!user) throw notFound("User");
+  if (user.role === "ADMIN") throw badRequest("Admin accounts can't be deleted here");
+  // Rejecting also removes a roster entry the sign-up created.
+  if (user.playerId && !user.playerConfirmedAt) throw badRequest("This sign-up is still pending. Reject it instead.");
+  await prisma.user.delete({ where: { id: userId } });
+}

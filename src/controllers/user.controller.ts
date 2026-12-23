@@ -20,3 +20,8 @@ export async function reject(req: Request<{ id: string }>, res: Response) {
   await userService.rejectClaim(req.params.id, currentUser(req));
   res.status(204).end();
 }
+
+export async function deleteAccount(req: Request<{ id: string }>, res: Response) {
+  await userService.deleteAccount(req.params.id);
+  res.status(204).end();
+}

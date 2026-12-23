@@ -12,6 +12,8 @@ router.use(requireAuth, requireRole("ADMIN", "MANAGER"));
 router.get("/pending", users.listPending);
 router.post("/:id/confirm", users.confirm);
 router.delete("/:id", users.reject);
+// Separate from rejecting, so a stale "Reject" click can never delete a confirmed account.
+router.delete("/:id/account", requireAdmin, users.deleteAccount);
 router.patch("/:id/role", requireAdmin, validateBody(userRoleSchema), users.setRole);
 
 export default router;
