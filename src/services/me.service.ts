@@ -1,6 +1,7 @@
 import { badRequest, conflict, forbidden, notFound } from "../lib/http-error.js";
 import { prisma } from "../lib/prisma.js";
-import { getAttendanceSummaries } from "./player.service.js";
+import type { Role } from "../generated/prisma/client.js";
+import { getAttendanceSummaries, type PlayerInput, updatePlayer } from "./player.service.js";
 import { effectiveStatus } from "./session.service.js";
 
 interface Me {
@@ -20,15 +21,35 @@ export async function getMyProfile(user: Me) {
       indexNo: true,
       jerseyNumber: true,
       position: true,
+      heightCm: true,
+      weightKg: true,
       birthday: true,
       batch: true,
+      department: true,
+      faculty: true,
+      contactNo: true,
       profilePicUrl: true,
       isActive: true,
+      selfRegistered: true,
       joinedAt: true,
       positions: { select: { position: true, isPrimary: true }, orderBy: { isPrimary: "desc" } },
     },
   });
-  return { ...player, confirmed: user.playerConfirmedAt !== null };
+  const { selfRegistered, ...profile } = player;
+  const confirmed = user.playerConfirmedAt !== null;
+  return { ...profile, confirmed, canEdit: confirmed || selfRegistered };
+}
+
+/** What people may change about themselves. Index number and batch decide identity and approval rights, so those stay with admins. */
+export type MyProfileInput = Partial<Omit<PlayerInput, "indexNo" | "batch" | "isActive" | "joinedAt">> & { removeProfilePic?: boolean };
+
+/** Updates the signed-in user's own roster entry, whatever their role. */
+export async function updateMyProfile(user: Me & { role: Role }, input: MyProfileInput, photo?: Express.Multer.File) {
+  const { id, canEdit } = await getMyProfile(user);
+  // Until an admin confirms the claim, an entry the admin created may belong to someone else.
+  if (!canEdit) throw forbidden("You can edit your profile once an admin confirms your account");
+  await updatePlayer(id, input, photo, user);
+  return getMyProfile(user);
 }
 
 /** Active roster entries nobody has an account for yet. */

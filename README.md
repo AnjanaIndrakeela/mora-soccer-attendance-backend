@@ -98,7 +98,7 @@ The backend must be reachable from Google's servers for response delivery. A loc
 | `GOOGLE_CLIENT_ID` | Google sign-in | OAuth 2.0 Web client ID used to verify "Sign in with Google" ID tokens. Must match the frontend's `NEXT_PUBLIC_GOOGLE_CLIENT_ID`. Google sign-in is off when unset. |
 | `PORT` | | Default `8000` |
 | `NODE_ENV` | | `production` enables secure cookies and disables the dev fallbacks below |
-| `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` | prod | Profile picture uploads. Without them in development, images are stored inline as data URLs. |
+| `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` | | Profile picture uploads. Without them, images are stored inline in the database as data URLs (up to 300 KB each in production; the frontend shrinks photos before uploading). |
 | `RESEND_API_KEY` | prod | Password-reset emails. Without it, emails are printed to the server log. |
 | `MAIL_FROM` | | Sender, e.g. `Mora Football <noreply@yourdomain>` (must be a domain verified in Resend) |
 
@@ -107,7 +107,7 @@ The backend must be reachable from Google's servers for response delivery. A loc
 ### Accounts
 - **Player** is a roster entry created by an admin. **User** is a login account. They are separate tables.
 - Admins and managers are players too. Managers are promoted from confirmed players, so they are already linked to a roster entry; an admin links their own with `PUT /me/player`. Their dashboard then shows their personal stats.
-- Sign-up requires an index number that is on the roster and not yet claimed. The account can log in straight away, but can't check in until an admin confirms the claim (`GET /users/pending`, `POST /users/:id/confirm`). Rejecting deletes the account so the entry can be claimed again. Admins can also delete a confirmed account from the player's page: the roster entry and its history stay, and can be claimed again. Admin accounts can't be deleted this way.
+- Sign-up requires an index number that is on the roster and not yet claimed. The account can log in straight away, but can't check in until an admin confirms the claim (`GET /users/pending`, `POST /users/:id/confirm`). Rejecting deletes the account so the entry can be claimed again. Admins can also delete a confirmed account from the player's page. The roster entry becomes inactive and gives up its index number (`…-DELETED-…`), so past team records stay correct while signing up again with the same email and index number starts a completely new account. Admin accounts can't be deleted this way.
 - **Google sign-in:** the frontend's Google button returns an ID token (`credential`), which the backend verifies with `google-auth-library` against `GOOGLE_CLIENT_ID`. Signing up with Google still needs a claimable index number and admin confirmation; the email comes from the Google account, which must be verified, and no password is stored (the user can set one later with "Forgot password"). Logging in with Google matches the linked Google account, or links Google to an existing account with the same verified email the first time. Unknown Google accounts get a 404 asking them to sign up first.
 - Login sets an httpOnly `token` cookie (JWT, 7 days, `SameSite=Lax`, `Secure` in production). The frontend proxies `/api/*` here, so the cookie is first-party.
 
@@ -141,8 +141,8 @@ Public routes: `/health`, `/auth/register|login|logout|forgot-password|reset-pas
 | --- | --- |
 | Health | `GET /health` |
 | Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/google` `{ credential }`, `POST /auth/google/register` `{ credential, indexNo }`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/forgot-password`, `POST /auth/reset-password` |
-| Me | `GET /me/profile`, `GET /me/home`, `GET /me/notifications`, `POST /me/notifications/read-all`, `POST /me/notifications/:id/read`, 🔒 `GET /me/player-options` (roster entries without an account), 🔒 `PUT /me/player` `{ playerId }` (the entry this admin plays as; `null` unlinks) |
-| Sign-ups 🔒 | `GET /users/pending`, `POST /users/:id/confirm`, `DELETE /users/:id` (reject), `DELETE /users/:id/account` (admin: delete a confirmed player's or manager's login) |
+| Me | `GET /me/profile`, `PATCH /me/profile` (multipart, `profilePic`; any role edits their own details, except index number and batch), `GET /me/home`, `GET /me/notifications`, `POST /me/notifications/read-all`, `POST /me/notifications/:id/read`, 🔒 `GET /me/player-options` (roster entries without an account), 🔒 `PUT /me/player` `{ playerId }` (the entry this admin plays as; `null` unlinks) |
+| Sign-ups 🔒 | `GET /users/pending`, `POST /users/:id/confirm`, `DELETE /users/:id` (reject), `DELETE /users/:id/account` (admin: delete a confirmed player's or manager's login and retire their roster entry) |
 | Players | `GET /players?sort=attendance\|points\|name\|number&limit=&search=&includeInactive=`, `GET /players/:id`, 🔒 `POST /players` (multipart, `profilePic`), 🔒 `PATCH /players/:id` (multipart), 🔒 `DELETE /players/:id` (soft delete) |
 | Sessions | `GET /sessions?limit=&status=`, `GET /sessions/:id`, 🔒 `POST /sessions`, 🔒 `PATCH /sessions/:id`, 🔒 `DELETE /sessions/:id`, 🔒 `GET /sessions/:id/qr`, 🔒 `POST /sessions/:id/end`, 🔒 `GET /sessions/:id/attendance`, 🔒 `POST /sessions/:id/attendance`, 🔒 `POST /sessions/:id/approve-all`, 🔒 `POST /sessions/:id/finalize` |
 | Attendance | `GET /attendance/form-access/:sessionId` (public gate: returns the form URL only inside the window), `POST /attendance/google-form-webhook` (Apps Script), `PATCH /attendance/:id` `{ status }` (admin, or manager for their batch), legacy `GET /attend/:sessionId?t=` and `POST /attend` `{ sessionId, token }` (disabled when `GOOGLE_FORMS_SCRIPT_URL` is set) |

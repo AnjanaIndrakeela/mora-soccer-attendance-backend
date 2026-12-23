@@ -86,14 +86,29 @@ export async function rejectClaim(userId: string, actor: Actor) {
 }
 
 /**
- * Permanently deletes a confirmed player's or manager's login. Their roster entry, attendance and match history
- * stay, so signing up again with the same index number picks them back up.
+ * Permanently deletes a confirmed player's or manager's login and retires their roster entry. The entry stays,
+ * inactive, so past team records remain correct, but it gives up its index number: signing up again with the
+ * same email and index number creates a new entry with none of the old details, attendance or points.
  */
 export async function deleteAccount(userId: string) {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, playerId: true, playerConfirmedAt: true } });
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, playerId: true, playerConfirmedAt: true, player: { select: { indexNo: true } } },
+  });
   if (!user) throw notFound("User");
   if (user.role === "ADMIN") throw badRequest("Admin accounts can't be deleted here");
   // Rejecting also removes a roster entry the sign-up created.
   if (user.playerId && !user.playerConfirmedAt) throw badRequest("This sign-up is still pending. Reject it instead.");
-  await prisma.user.delete({ where: { id: userId } });
+  await prisma.$transaction([
+    prisma.user.delete({ where: { id: userId } }),
+    ...(user.playerId && user.player
+      ? [
+          prisma.player.update({
+            where: { id: user.playerId },
+            // The entry's own id keeps the retired number unique, however often the same person is deleted.
+            data: { isActive: false, indexNo: `${user.player.indexNo}-DELETED-${user.playerId.slice(-6).toUpperCase()}` },
+          }),
+        ]
+      : []),
+  ]);
 }

@@ -17,6 +17,10 @@ export async function profile(req: Request, res: Response) {
   res.json(await meService.getMyProfile(currentUser(req)));
 }
 
+export async function updateProfile(req: Request, res: Response) {
+  res.json(await meService.updateMyProfile(currentUser(req), req.body, req.file));
+}
+
 export async function home(req: Request, res: Response) {
   res.json(await meService.getMyHome(confirmedPlayer(req)));
 }

@@ -8,7 +8,7 @@ beforeEach(resetDatabase);
 const accountOf = (playerId: string) => prisma.user.findUniqueOrThrow({ where: { playerId } });
 
 describe("DELETE /users/:id/account", () => {
-  it("deletes a player's login, signs them out and keeps their roster entry and attendance", async () => {
+  it("deletes a player's login, signs them out and retires their roster entry with its history", async () => {
     const admin = await createAdmin();
     const { player, agent } = await createPlayerUser();
     const session = await createSession(-10);
@@ -19,17 +19,43 @@ describe("DELETE /users/:id/account", () => {
 
     expect((await agent.get("/auth/me")).status).toBe(401);
     expect(await prisma.user.findUnique({ where: { id: user.id } })).toBeNull();
-    expect((await admin.get(`/players/${player.id}`)).body).toMatchObject({ isActive: true, account: null });
+    expect((await admin.get(`/players/${player.id}`)).body).toMatchObject({ isActive: false, account: null });
     expect(await prisma.attendanceRecord.count({ where: { playerId: player.id } })).toBe(1);
+  });
 
-    // The same email and index number can sign up again and claim the kept entry.
-    const again = await sendSignup(request(app).post("/auth/register"), {
-      email: user.email,
-      password: "password123",
-      ...signupProfile(player.indexNo),
-    });
-    expect(again.status).toBe(201);
-    expect((await accountOf(player.id)).playerConfirmedAt).toBeNull();
+  it("starts a completely new account when the same email and index number sign up again", async () => {
+    const admin = await createAdmin();
+    const { player } = await createPlayerUser({ role: "MANAGER", batch: "19" });
+    await prisma.player.update({ where: { id: player.id }, data: { contactNo: "0771234567", heightCm: 180, profilePicUrl: "https://old.test/me.png" } });
+    const session = await createSession(-300);
+    await prisma.session.update({ where: { id: session.id }, data: { status: "FINALIZED" } });
+    await prisma.attendanceRecord.create({ data: { sessionId: session.id, playerId: player.id, status: "APPROVED" } });
+    const match = await prisma.match.create({ data: { opponent: "Colombo Uni", date: new Date(), manOfTheMatchId: player.id } });
+    await prisma.matchAppearance.create({ data: { matchId: match.id, playerId: player.id } });
+    const old = await accountOf(player.id);
+
+    // Twice, so a second deletion can't clash with the first retired entry.
+    for (let round = 0; round < 2; round++) {
+      const current = await prisma.user.findUniqueOrThrow({ where: { email: old.email } });
+      await admin.delete(`/users/${current.id}/account`).expect(204);
+      const agent = request.agent(app);
+      const res = await sendSignup(agent.post("/auth/register"), { email: old.email, password: "newpassword1", ...signupProfile(player.indexNo) });
+
+      expect(res.status).toBe(201);
+      expect(res.body.user).toMatchObject({ role: "PLAYER", playerConfirmedAt: null });
+      expect(res.body.user.id).not.toBe(old.id);
+      expect(res.body.user.playerId).not.toBe(player.id);
+      expect((await agent.get("/me/profile")).body).toMatchObject({ name: "Kasun Perera", batch: "22", contactNo: null, heightCm: null, isActive: false });
+
+      await admin.post(`/users/${res.body.user.id}/confirm`).expect(204);
+      const fresh = await admin.get(`/players/${res.body.user.playerId}`).expect(200);
+      expect(fresh.body).toMatchObject({ isManager: false, attendance: { total: 0 }, points: { points: 0 }, matchHistory: [], recentAttendance: [] });
+      expect(fresh.body.profilePicUrl).toMatch(/^data:image/);
+      expect((await agent.get("/me/notifications")).body.items).toEqual([]);
+    }
+    // The match report still knows who played.
+    expect((await admin.get(`/matches/${match.id}`)).body.appearances).toHaveLength(1);
+    expect((await admin.get("/players")).body.items).toHaveLength(1);
   });
 
   it("deletes a manager's login but keeps the sessions they created", async () => {

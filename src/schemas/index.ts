@@ -62,6 +62,12 @@ export const playerUpdateSchema = playerCreateSchema.partial().extend({
   isActive: boolString.optional(),
   removeProfilePic: boolString.optional(),
 });
+/** The fields people may change on their own profile; anything else sent is dropped. */
+export const myProfileSchema = playerCreateSchema
+  .pick({ name: true, jerseyNumber: true, position: true, heightCm: true, weightKg: true, birthday: true, department: true, faculty: true, contactNo: true })
+  .partial()
+  .extend({ removeProfilePic: boolString.optional() })
+  .refine((v) => !v.birthday || v.birthday < new Date(), { message: "Birthday must be in the past", path: ["birthday"] });
 export const playerListQuery = z.object({
   sort: z.enum(["attendance", "points", "name", "number"]).default("name"),
   limit: z.coerce.number().int().min(1).max(500).optional(),

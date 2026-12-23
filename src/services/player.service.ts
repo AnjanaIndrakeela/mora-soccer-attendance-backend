@@ -147,9 +147,19 @@ export async function updatePlayer(
   const { removeProfilePic, ...data } = input;
   if (data.batch) await assertManagerFitsBatch(id, data.batch);
   const profilePicUrl = file ? await uploadPlayerImage(file) : removeProfilePic ? null : undefined;
-  const player = await prisma.player.update({ where: { id }, data: { ...data, profilePicUrl } });
+  const player = await prisma.$transaction(async (tx) => {
+    const updated = await tx.player.update({ where: { id }, data: { ...data, profilePicUrl } });
+    if (data.position !== undefined) await setPrimaryPosition(tx, id, data.position);
+    return updated;
+  });
   const [summaries, points] = await Promise.all([getAttendanceSummaries([id]), getPointsSummaries([id])]);
   return toDto(player, summaries.get(id), points.get(id), viewer);
+}
+
+/** Keeps the squad planner's position list in step with the profile's position; other positions stay. */
+async function setPrimaryPosition(tx: Prisma.TransactionClient, playerId: string, position: string | null) {
+  await tx.playerPosition.deleteMany({ where: { playerId, OR: [{ isPrimary: true }, ...(position ? [{ position }] : [])] } });
+  if (position) await tx.playerPosition.create({ data: { playerId, position, isPrimary: true } });
 }
 
 /** Moving a manager into a batch that already has the maximum number of managers is refused. */
