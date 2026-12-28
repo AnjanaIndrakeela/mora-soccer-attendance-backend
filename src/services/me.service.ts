@@ -2,6 +2,7 @@ import { badRequest, conflict, forbidden, notFound } from "../lib/http-error.js"
 import { prisma } from "../lib/prisma.js";
 import type { Role } from "../generated/prisma/client.js";
 import { getAttendanceSummaries, type PlayerInput, updatePlayer } from "./player.service.js";
+import { getMyLatestProfileChange, submitProfileChange } from "./profile-change.service.js";
 import { effectiveStatus } from "./session.service.js";
 
 interface Me {
@@ -37,18 +38,20 @@ export async function getMyProfile(user: Me) {
   });
   const { selfRegistered, ...profile } = player;
   const confirmed = user.playerConfirmedAt !== null;
-  return { ...profile, confirmed, canEdit: confirmed || selfRegistered };
+  const latestProfileChange = await getMyLatestProfileChange(player.id);
+  return { ...profile, confirmed, canEdit: confirmed || selfRegistered, latestProfileChange };
 }
 
 /** What people may change about themselves. Index number and batch decide identity and approval rights, so those stay with admins. */
 export type MyProfileInput = Partial<Omit<PlayerInput, "indexNo" | "batch" | "isActive" | "joinedAt">> & { removeProfilePic?: boolean };
 
-/** Updates the signed-in user's own roster entry, whatever their role. */
+/** Players and managers submit proposals; admins retain immediate self-edit access. */
 export async function updateMyProfile(user: Me & { role: Role }, input: MyProfileInput, photo?: Express.Multer.File) {
   const { id, canEdit } = await getMyProfile(user);
   // Until an admin confirms the claim, an entry the admin created may belong to someone else.
   if (!canEdit) throw forbidden("You can edit your profile once an admin confirms your account");
-  await updatePlayer(id, input, photo, user);
+  if (user.role === "ADMIN") await updatePlayer(id, input, photo, user);
+  else await submitProfileChange(id, input, photo);
   return getMyProfile(user);
 }
 

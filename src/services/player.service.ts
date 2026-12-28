@@ -157,7 +157,7 @@ export async function updatePlayer(
 }
 
 /** Keeps the squad planner's position list in step with the profile's position; other positions stay. */
-async function setPrimaryPosition(tx: Prisma.TransactionClient, playerId: string, position: string | null) {
+export async function setPrimaryPosition(tx: Prisma.TransactionClient, playerId: string, position: string | null) {
   await tx.playerPosition.deleteMany({ where: { playerId, OR: [{ isPrimary: true }, ...(position ? [{ position }] : [])] } });
   if (position) await tx.playerPosition.create({ data: { playerId, position, isPrimary: true } });
 }
