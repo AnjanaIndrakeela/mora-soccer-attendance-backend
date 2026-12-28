@@ -1,6 +1,7 @@
 import type { Prisma } from "../generated/prisma/client.js";
 import { type Actor, batchKey, inBatch, managerScope } from "../lib/batch-scope.js";
 import { prisma } from "../lib/prisma.js";
+import { listPendingProfileChanges } from "./profile-change.service.js";
 
 const requestSelect = {
   id: true,
@@ -29,7 +30,7 @@ export async function getApprovals(actor: Actor) {
     ? { batchKey: batchKey(scope.batch), OR: [{ status: { not: "APPROVED" } }, { reviewedAt: { gte: recent } }] }
     : { status: "SUBMITTED" };
 
-  const [sessions, matches, batchLists, signUps] = await Promise.all([
+  const [sessions, matches, batchLists, signUps, profileChanges] = await Promise.all([
     prisma.session.findMany({
       where: requestWhere,
       orderBy: { startTime: "asc" },
@@ -49,9 +50,10 @@ export async function getApprovals(actor: Actor) {
       },
     }),
     prisma.user.count({ where: { playerId: { not: null }, playerConfirmedAt: null, ...(scope ? { player: inBatch(scope.batch) } : {}) } }),
+    scope ? Promise.resolve([]) : listPendingProfileChanges(),
   ]);
 
-  return { batch: scope?.batch ?? null, sessions, matches, batchLists, pendingSignUps: signUps };
+  return { batch: scope?.batch ?? null, sessions, matches, batchLists, pendingSignUps: signUps, profileChanges };
 }
 
 /** Badge count for the navigation: what is waiting for this person to act on. */
@@ -59,11 +61,12 @@ export async function countWaiting(actor: Actor) {
   const scope = await managerScope(actor);
   const signUps = prisma.user.count({ where: { playerId: { not: null }, playerConfirmedAt: null, ...(scope ? { player: inBatch(scope.batch) } : {}) } });
   if (scope) return { total: await signUps };
-  const [s, sessions, matches, lists] = await Promise.all([
+  const [s, sessions, matches, lists, profileChanges] = await Promise.all([
     signUps,
     prisma.session.count({ where: { approvalStatus: "PENDING" } }),
     prisma.match.count({ where: { approvalStatus: "PENDING" } }),
     prisma.batchAttendanceList.count({ where: { status: "SUBMITTED" } }),
+    prisma.profileChangeRequest.count({ where: { approvalStatus: "PENDING" } }),
   ]);
-  return { total: s + sessions + matches + lists };
+  return { total: s + sessions + matches + lists + profileChanges };
 }

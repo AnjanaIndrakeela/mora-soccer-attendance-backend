@@ -83,6 +83,7 @@ model User {
   batchListsSubmitted BatchAttendanceList[] @relation("BatchListSubmittedBy")
   batchListsReviewed  BatchAttendanceList[] @relation("BatchListReviewedBy")
   attendanceReviewed  AttendanceRecord[]    @relation("AttendanceReviewedBy")
+  profileChangesReviewed ProfileChangeRequest[] @relation("ProfileChangeReviewedBy")
 }
 
 model PasswordResetToken {
@@ -127,8 +128,26 @@ model Player {
   positions         PlayerPosition[]
   availabilities    PlayerAvailability[]
   setPieceEvents    SetPieceEvent[]
+  profileChangeRequests ProfileChangeRequest[]
 
   @@index([isActive])
+}
+
+/// Self-service profile edits remain proposals until an administrator reviews them.
+model ProfileChangeRequest {
+  id                   String         @id @default(cuid())
+  playerId             String
+  player               Player         @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  proposed             Json
+  approvalStatus       ApprovalStatus @default(PENDING)
+  rejectionReason      String?
+  submittedAt          DateTime       @default(now()) @db.Timestamptz(3)
+  reviewedAt           DateTime?      @db.Timestamptz(3)
+  reviewedById         String?
+  reviewedBy           User?          @relation("ProfileChangeReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([approvalStatus, submittedAt])
+  @@index([playerId, approvalStatus])
 }
 
 model Session {

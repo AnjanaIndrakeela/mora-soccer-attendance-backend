@@ -9,5 +9,7 @@ router.use(requireAuth, requireRole("ADMIN", "MANAGER"));
 
 router.get("/", approvals.list);
 router.get("/count", approvals.count);
+router.post("/profile-changes/:id/approve", requireRole("ADMIN"), approvals.approveProfileChange);
+router.post("/profile-changes/:id/reject", requireRole("ADMIN"), approvals.rejectProfileChange);
 
 export default router;
