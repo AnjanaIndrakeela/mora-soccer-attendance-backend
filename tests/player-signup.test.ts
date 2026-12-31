@@ -137,6 +137,31 @@ describe("GET /me", () => {
     expect(res.body.upcomingMatches.map((m: { opponent: string }) => m.opponent)).toEqual(["Colombo Uni"]);
   });
 
+  it("shows a player the tournaments and matches an admin creates, until they are over", async () => {
+    const admin = await createAdmin();
+    const { agent } = await createPlayerUser();
+    const at = (hours: number) => new Date(Date.now() + hours * HOUR).toISOString();
+    const addTournament = async (name: string, start: number, end?: number) =>
+      (await admin.post("/tournaments").send({ name, venue: "Moratuwa", startDate: at(start), endDate: end === undefined ? null : at(end) }).expect(201)).body;
+
+    const later = await addTournament("Later Cup", 96, 120);
+    await addTournament("Running Cup", -24, 24);
+    await addTournament("One-day Cup today", -2);
+    await addTournament("Finished Cup", -72, -48);
+    await addTournament("One-day Cup last week", -168);
+    await admin.post("/matches").send({ opponent: "Friendly Uni", date: at(48) }).expect(201);
+    await admin.post(`/tournaments/${later.id}/matches`).send({ opponent: "Cup Uni", date: at(97) }).expect(201);
+
+    const { body } = await agent.get("/me/home").expect(200);
+
+    expect(body.upcomingTournaments.map((t: { name: string }) => t.name)).toEqual(["Running Cup", "One-day Cup today", "Later Cup"]);
+    expect(body.upcomingTournaments[2]).toEqual({ id: later.id, name: "Later Cup", venue: "Moratuwa", startDate: later.startDate, endDate: later.endDate });
+    expect(body.upcomingMatches).toMatchObject([
+      { opponent: "Friendly Uni", tournament: null },
+      { opponent: "Cup Uni", tournament: { name: "Later Cup" } },
+    ]);
+  });
+
   it("is limited to players: staff-only routes stay closed", async () => {
     const { agent } = await createPlayerUser();
     expect((await agent.get("/sessions")).status).toBe(403);
