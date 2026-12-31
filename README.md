@@ -124,7 +124,7 @@ The backend must be reachable from Google's servers for response delivery. A loc
 ### Match reports and points
 After a match, an admin saves its report with `PUT /matches/:id/report`: who played, each player's cards (0–2 yellow, 0–1 red) and the man of the match, who must be one of the players. Saving replaces the whole report, so corrections are simple.
 
-Points are calculated from reports whenever they're requested, never stored, so editing or deleting a report or match updates them straight away. The values live in `POINTS` in [src/services/points.service.ts](src/services/points.service.ts).
+Points are calculated from match reports and practice attendance whenever they're requested, never stored, so editing or deleting a report, match or session updates them straight away. The values live in `POINTS` in [src/services/points.service.ts](src/services/points.service.ts).
 
 | Event | Points |
 | --- | --- |
@@ -132,6 +132,10 @@ Points are calculated from reports whenever they're requested, never stored, so 
 | Man of the match | +7 |
 | Each yellow card | −1 |
 | Each red card | −2 |
+| Attended a practice session | +1 |
+| Missed a practice session | 0 |
+
+A practice counts once its session is finalized and the player's record is approved. Fitness, match prep and other sessions count towards attendance % but earn no points.
 
 ## API
 
