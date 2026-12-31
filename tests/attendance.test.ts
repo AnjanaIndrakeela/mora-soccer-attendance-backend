@@ -233,11 +233,45 @@ describe("match reports and points", () => {
     const points = Object.fromEntries(body.players.map((p: { name: string; points: number }) => [p.name, p.points]));
     // A: 2 apps (6) + 1 MOTM (7) + 1 yellow (-1) = 12. B: 2 apps (6) + MOTM (7) + 1 yellow (-1) = 12. C: 3 - 2 - 2 = -1.
     expect(points).toEqual({ A: 12, B: 12, C: -1 });
-    expect(body.rules).toEqual({ appearance: 3, manOfTheMatch: 7, yellowCard: -1, redCard: -2 });
+    expect(body.rules).toEqual({ appearance: 3, manOfTheMatch: 7, yellowCard: -1, redCard: -2, practiceAttended: 1 });
 
     const player = await admin.get(`/players/${a.id}`).expect(200);
     expect(player.body.points).toMatchObject({ appearances: 2, manOfTheMatch: 1, yellowCards: 1, redCards: 0, points: 12 });
     expect(player.body.matchHistory).toHaveLength(2);
+  });
+
+  it("adds 1 point per practice attended and nothing for a missed one or another session type", async () => {
+    const admin = await createAdmin();
+    const [regular, absent] = [await createPlayer({ name: "Regular" }), await createPlayer({ name: "Absent" })];
+    const newcomer = await createPlayer({ name: "Newcomer", joinedAt: new Date() });
+
+    const hold = async (type: "PRACTICE" | "FITNESS", startsInMinutes: number) => {
+      const session = await createSession(startsInMinutes);
+      await prisma.session.update({ where: { id: session.id }, data: { type } });
+      await admin.post(`/sessions/${session.id}/attendance`).send({ playerId: regular.id, status: "APPROVED" }).expect(200);
+      await admin.post(`/sessions/${session.id}/attendance`).send({ playerId: absent.id, status: "REJECTED" }).expect(200);
+      return session;
+    };
+    const finalize = async (id: string) => {
+      await admin.post(`/sessions/${id}/end`);
+      await admin.post(`/sessions/${id}/finalize`).expect(200);
+    };
+    const pointsOf = async () => {
+      const { body } = await admin.get("/stats/points").expect(200);
+      return Object.fromEntries(body.players.map((p: { name: string; points: number }) => [p.name, p.points]));
+    };
+
+    await finalize((await hold("PRACTICE", -600)).id);
+    await finalize((await hold("PRACTICE", -400)).id);
+    await finalize((await hold("FITNESS", -200)).id);
+    const open = await hold("PRACTICE", -10);
+    expect(await pointsOf()).toEqual({ Regular: 2, Absent: 0, Newcomer: 0 });
+
+    await finalize(open.id);
+    expect(await pointsOf()).toEqual({ Regular: 3, Absent: 0, Newcomer: 0 });
+    const player = await admin.get(`/players/${regular.id}`).expect(200);
+    expect(player.body.points).toMatchObject({ practicesAttended: 3, appearances: 0, points: 3 });
+    expect((await admin.get(`/players/${newcomer.id}`).expect(200)).body.points.practicesAttended).toBe(0);
   });
 
   it("replaces the report on save, so corrections update the points", async () => {
@@ -286,8 +320,9 @@ describe("ordering by points, then attendance", () => {
       })
       .expect(200);
 
-    // Attendance: one finalized session that only `regular` attended.
+    // Attendance: one finalized fitness session (no points) that only `regular` attended.
     const session = await createSession(-10);
+    await prisma.session.update({ where: { id: session.id }, data: { type: "FITNESS" } });
     await admin.post(`/sessions/${session.id}/attendance`).send({ playerId: regular.id, status: "APPROVED" }).expect(200);
     await admin.post(`/sessions/${session.id}/end`).expect(200);
     await admin.post(`/sessions/${session.id}/finalize`).expect(200);

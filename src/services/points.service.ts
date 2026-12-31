@@ -2,12 +2,13 @@ import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { getAttendanceSummaries, toSummary } from "./player.service.js";
 
-/** Points awarded per match event. The frontend reads these from GET /stats/points. */
+/** Points awarded per match event and per practice attended (missing one scores 0). The frontend reads these from GET /stats/points. */
 export const POINTS = {
   appearance: 3,
   manOfTheMatch: 7,
   yellowCard: -1,
   redCard: -2,
+  practiceAttended: 1,
 } as const;
 
 export interface PointsSummary {
@@ -15,6 +16,7 @@ export interface PointsSummary {
   manOfTheMatch: number;
   yellowCards: number;
   redCards: number;
+  practicesAttended: number;
   points: number;
 }
 
@@ -24,28 +26,39 @@ interface Row {
   motm: number;
   yellow: number;
   red: number;
+  practices: number;
 }
 
-export function toPoints(r: { appearances: number; motm: number; yellow: number; red: number }): PointsSummary {
+export function toPoints(r: Omit<Row, "id">): PointsSummary {
   return {
     appearances: r.appearances,
     manOfTheMatch: r.motm,
     yellowCards: r.yellow,
     redCards: r.red,
-    points: r.appearances * POINTS.appearance + r.motm * POINTS.manOfTheMatch + r.yellow * POINTS.yellowCard + r.red * POINTS.redCard,
+    practicesAttended: r.practices,
+    points:
+      r.appearances * POINTS.appearance +
+      r.motm * POINTS.manOfTheMatch +
+      r.yellow * POINTS.yellowCard +
+      r.red * POINTS.redCard +
+      r.practices * POINTS.practiceAttended,
   };
 }
 
-export const emptyPoints = (): PointsSummary => toPoints({ appearances: 0, motm: 0, yellow: 0, red: 0 });
+export const emptyPoints = (): PointsSummary => toPoints({ appearances: 0, motm: 0, yellow: 0, red: 0, practices: 0 });
 
-/** Appearance, man-of-the-match and card totals per player, straight from match reports. */
+/**
+ * Appearance, man-of-the-match and card totals per player, straight from match reports, plus practices attended.
+ * Practices follow the attendance % rules: approved records in finalized sessions that ended after the player joined.
+ */
 async function pointsRows(where: Prisma.Sql) {
   return prisma.$queryRaw<Row[]>`
     SELECT p.id,
       COALESCE(a.appearances, 0)::int AS appearances,
       COALESCE(a.yellow, 0)::int AS yellow,
       COALESCE(a.red, 0)::int AS red,
-      COALESCE(m.motm, 0)::int AS motm
+      COALESCE(m.motm, 0)::int AS motm,
+      COALESCE(pr.practices, 0)::int AS practices
     FROM "Player" p
     LEFT JOIN (
       SELECT "playerId", COUNT(*) AS appearances, SUM("yellowCards") AS yellow, SUM("redCards") AS red
@@ -54,6 +67,14 @@ async function pointsRows(where: Prisma.Sql) {
     LEFT JOIN (
       SELECT "manOfTheMatchId", COUNT(*) AS motm FROM "Match" WHERE "manOfTheMatchId" IS NOT NULL GROUP BY "manOfTheMatchId"
     ) m ON m."manOfTheMatchId" = p.id
+    LEFT JOIN (
+      SELECT ar."playerId", COUNT(*) AS practices
+      FROM "AttendanceRecord" ar
+      JOIN "Session" s ON s.id = ar."sessionId"
+      JOIN "Player" pl ON pl.id = ar."playerId"
+      WHERE ar.status = 'APPROVED' AND s.type = 'PRACTICE' AND s.status = 'FINALIZED' AND s."endTime" >= pl."joinedAt"
+      GROUP BY ar."playerId"
+    ) pr ON pr."playerId" = p.id
     WHERE ${where}`;
 }
 
@@ -118,7 +139,7 @@ export async function getPlayerMatchHistory(playerId: string) {
       yellowCards,
       redCards,
       manOfTheMatch: isMotm,
-      points: toPoints({ appearances: 1, motm: isMotm ? 1 : 0, yellow: yellowCards, red: redCards }).points,
+      points: toPoints({ appearances: 1, motm: isMotm ? 1 : 0, yellow: yellowCards, red: redCards, practices: 0 }).points,
     };
   });
 }

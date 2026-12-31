@@ -21,7 +21,7 @@ describe("admins who also play", () => {
     const home = await admin.get("/me/home").expect(200);
     expect(home.body.attendance).toMatchObject({ approved: 1, total: 1, percent: 100 });
     const stats = await admin.get(`/players/${player.id}`).expect(200);
-    expect(stats.body.points).toMatchObject({ appearances: 1, yellowCards: 1, points: 2 });
+    expect(stats.body.points).toMatchObject({ appearances: 1, yellowCards: 1, practicesAttended: 1, points: 3 });
   });
 
   it("offers only active entries without an account, and refuses the others", async () => {
