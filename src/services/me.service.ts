@@ -79,13 +79,15 @@ const UPCOMING_LIMIT = 8;
 const RECENT_LIMIT = 6;
 /** Matches stay listed for a few hours after kick-off so a match in progress doesn't disappear. */
 const MATCH_GRACE_MS = 3 * 60 * 60 * 1000;
+/** A tournament without an end date lasts one day, so it stays listed for the rest of the day it starts. */
+const ONE_DAY_TOURNAMENT_MS = 12 * 60 * 60 * 1000;
 
-/** Everything on a confirmed player's home page: their attendance, upcoming sessions and matches. */
+/** Everything on a confirmed player's home page: their attendance, upcoming sessions, tournaments and matches. */
 export async function getMyHome(user: Me & { playerId: string }) {
   const now = new Date();
   const { playerId } = user;
   const { joinedAt } = await prisma.player.findUniqueOrThrow({ where: { id: playerId }, select: { joinedAt: true } });
-  const [attendance, upcoming, recent, matches, unread] = await Promise.all([
+  const [attendance, upcoming, recent, matches, tournaments, unread] = await Promise.all([
     getAttendanceSummaries([playerId]).then((m) => m.get(playerId) ?? null),
     prisma.session.findMany({
       where: { endTime: { gte: now }, status: { in: ["SCHEDULED", "ACTIVE"] }, approvalStatus: "APPROVED" },
@@ -114,6 +116,12 @@ export async function getMyHome(user: Me & { playerId: string }) {
       take: UPCOMING_LIMIT,
       select: { id: true, opponent: true, date: true, tournament: { select: { id: true, name: true, venue: true } } },
     }),
+    prisma.tournament.findMany({
+      where: { OR: [{ endDate: { gte: now } }, { endDate: null, startDate: { gte: new Date(now.getTime() - ONE_DAY_TOURNAMENT_MS) } }] },
+      orderBy: { startDate: "asc" },
+      take: UPCOMING_LIMIT,
+      select: { id: true, name: true, venue: true, startDate: true, endDate: true },
+    }),
     prisma.notification.count({ where: { userId: user.id, readAt: null } }),
   ]);
 
@@ -127,6 +135,7 @@ export async function getMyHome(user: Me & { playerId: string }) {
     // Finalizing gives every eligible player a record; a missing one means the player wasn't marked present.
     recentSessions: recent.map(({ attendanceRecords, ...s }) => ({ ...s, myStatus: attendanceRecords[0]?.status ?? "ABSENT" })),
     upcomingMatches: matches,
+    upcomingTournaments: tournaments,
     unreadNotifications: unread,
   };
 }
