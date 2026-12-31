@@ -41,6 +41,11 @@ export interface SignupProfile {
   position: string;
   birthday: Date;
   batch: string;
+  heightCm: number;
+  weightKg: number;
+  contactNo: string;
+  faculty: string;
+  department: string;
 }
 
 /**
@@ -87,6 +92,11 @@ async function createSignup(
           position: fill("position"),
           birthday: fill("birthday"),
           batch: fill("batch"),
+          heightCm: fill("heightCm"),
+          weightKg: fill("weightKg"),
+          contactNo: fill("contactNo"),
+          faculty: fill("faculty"),
+          department: fill("department"),
           profilePicUrl,
         },
       });

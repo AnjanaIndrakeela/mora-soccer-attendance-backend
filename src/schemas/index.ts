@@ -12,15 +12,25 @@ const email = z.email("Enter a valid email").trim().toLowerCase();
 
 // ---- Auth ----
 const indexNo = z.string().trim().min(1, "Index number is required").max(40).toUpperCase();
+/** A required whole number from a form field; blank must fail, not coerce to 0. */
+const requiredInt = (label: string, min: number, max: number) =>
+  z.preprocess(
+    (v) => (v === "" || v == null ? undefined : v),
+    z.coerce.number({ error: `${label} is required` }).int(`${label} must be a whole number`).min(min).max(max),
+  );
 /** Profile a player enters at sign-up (sent as multipart form fields, with the photo as `profilePic`). */
 const signupProfile = {
   indexNo,
   name: z.string().trim().min(1, "Name is required").max(120),
-  // Blank must fail, not coerce to 0.
-  jerseyNumber: z.preprocess((v) => (v === "" || v == null ? undefined : v), z.coerce.number({ error: "Jersey number is required" }).int("Jersey number must be a whole number").min(0).max(999)),
+  jerseyNumber: requiredInt("Jersey number", 0, 999),
   position: z.enum(["GK", "CB", "LB", "RB", "DM", "CM", "AM", "LW", "RW", "ST"], { error: "Choose your playing position" }),
   birthday: z.coerce.date({ error: "Birthday is required" }).refine((d) => d < new Date(), "Birthday must be in the past"),
   batch: z.string().trim().min(1, "Batch is required").max(40),
+  heightCm: requiredInt("Height", 100, 230),
+  weightKg: requiredInt("Weight", 30, 180),
+  contactNo: z.string({ error: "Contact number is required" }).trim().max(200).regex(/^[+\d][\d\s-]{6,}$/, "Enter a valid phone number"),
+  faculty: z.string({ error: "Faculty is required" }).trim().min(1, "Faculty is required").max(200),
+  department: z.string({ error: "Department is required" }).trim().min(1, "Department is required").max(200),
 };
 export const registerSchema = z.object({ email, password, ...signupProfile });
 export const loginSchema = z.object({ email, password: z.string().min(1, "Password is required") });
