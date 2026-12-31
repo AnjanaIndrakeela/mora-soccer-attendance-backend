@@ -45,7 +45,7 @@ describe("DELETE /users/:id/account", () => {
       expect(res.body.user).toMatchObject({ role: "PLAYER", playerConfirmedAt: null });
       expect(res.body.user.id).not.toBe(old.id);
       expect(res.body.user.playerId).not.toBe(player.id);
-      expect((await agent.get("/me/profile")).body).toMatchObject({ name: "Kasun Perera", batch: "22", contactNo: null, heightCm: null, isActive: false });
+      expect((await agent.get("/me/profile")).body).toMatchObject({ name: "Kasun Perera", batch: "22", contactNo: "+94 77 123 4567", heightCm: 175, isActive: false });
 
       await admin.post(`/users/${res.body.user.id}/confirm`).expect(204);
       const fresh = await admin.get(`/players/${res.body.user.playerId}`).expect(200);

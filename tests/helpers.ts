@@ -77,6 +77,11 @@ export const signupProfile = (indexNo: string, overrides: Record<string, string>
   position: "ST",
   birthday: "2003-04-12",
   batch: "22",
+  heightCm: "175",
+  weightKg: "68",
+  contactNo: "+94 77 123 4567",
+  faculty: "Engineering",
+  department: "Civil Engineering",
   ...overrides,
 });
 

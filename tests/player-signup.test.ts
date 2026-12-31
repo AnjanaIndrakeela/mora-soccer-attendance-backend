@@ -30,6 +30,7 @@ describe("player self sign-up", () => {
     expect(res.body.user).toMatchObject({ role: "PLAYER", playerConfirmedAt: null });
     const player = await prisma.player.findUniqueOrThrow({ where: { indexNo: "220001A" }, include: { positions: true } });
     expect(player).toMatchObject({ name: "Kasun Perera", jerseyNumber: 7, position: "ST", batch: "22", isActive: false, selfRegistered: true });
+    expect(player).toMatchObject({ heightCm: 175, weightKg: 68, contactNo: "+94 77 123 4567", faculty: "Engineering", department: "Civil Engineering" });
     expect(player.birthday?.toISOString().slice(0, 10)).toBe("2003-04-12");
     expect(player.profilePicUrl).toMatch(/^data:image\/png;base64,/);
     expect(player.positions).toEqual([expect.objectContaining({ position: "ST", isPrimary: true })]);
@@ -43,6 +44,11 @@ describe("player self sign-up", () => {
       signUp("A4", { birthday: "" }),
       signUp("A5", { batch: " " }),
       signUp("A6", {}, false),
+      signUp("A7", { heightCm: "" }),
+      signUp("A8", { weightKg: "500" }),
+      signUp("A9", { contactNo: "call me" }),
+      signUp("A10", { faculty: "" }),
+      signUp("A11", { department: " " }),
     ]);
     for (const { res } of missing) expect(res.status).toBe(400);
     expect(await prisma.player.count()).toBe(0);
@@ -50,7 +56,7 @@ describe("player self sign-up", () => {
   });
 
   it("claims an admin-created entry without overwriting the admin's details", async () => {
-    const existing = await prisma.player.create({ data: { name: "Admin Name", indexNo: "220002B", jerseyNumber: 10, batch: "21" } });
+    const existing = await prisma.player.create({ data: { name: "Admin Name", indexNo: "220002B", jerseyNumber: 10, batch: "21", heightCm: 180, faculty: "IT" } });
 
     const { res } = await signUp("220002B", { name: "Someone Else", jerseyNumber: "99", position: "GK" });
 
@@ -58,6 +64,7 @@ describe("player self sign-up", () => {
     const player = await prisma.player.findUniqueOrThrow({ where: { id: existing.id }, include: { positions: true } });
     // Admin-entered fields win; only empty ones are filled from the sign-up.
     expect(player).toMatchObject({ name: "Admin Name", jerseyNumber: 10, batch: "21", position: "GK", isActive: true, selfRegistered: false });
+    expect(player).toMatchObject({ heightCm: 180, faculty: "IT", weightKg: 68, contactNo: "+94 77 123 4567", department: "Civil Engineering" });
     expect(player.profilePicUrl).not.toBeNull();
     expect(player.positions).toEqual([expect.objectContaining({ position: "GK", isPrimary: true })]);
   });
