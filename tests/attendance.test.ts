@@ -101,6 +101,59 @@ describe("POST /attend", () => {
   });
 });
 
+describe("marking yourself absent from the QR page", () => {
+  const markAbsent = (agent: Awaited<ReturnType<typeof createPlayerUser>>["agent"], sessionId: string, token: string) =>
+    agent.post("/attend").send({ sessionId, token, present: false });
+
+  it("waits for review, then counts as absent when approved", async () => {
+    const admin = await createAdmin();
+    const absent = await createPlayerUser();
+    const present = await createPlayerUser();
+    const session = await createSession(-10);
+
+    const res = await markAbsent(absent.agent, session.id, session.qrToken!).expect(201);
+    expect(res.body.record).toMatchObject({ status: "PENDING", reportedPresent: false });
+    await scan(present.agent, session.id, session.qrToken!).expect(201);
+
+    await admin.post(`/sessions/${session.id}/approve-all`).expect(200);
+    const records = await prisma.attendanceRecord.findMany({ where: { sessionId: session.id } });
+    expect(Object.fromEntries(records.map((r) => [r.playerId, r.status]))).toEqual({
+      [absent.player.id]: "ABSENT",
+      [present.player.id]: "APPROVED",
+    });
+  });
+
+  it("allows one answer per session and shows it in the preview", async () => {
+    const { agent } = await createPlayerUser();
+    const session = await createSession(-10);
+    await markAbsent(agent, session.id, session.qrToken!).expect(201);
+
+    const again = await scan(agent, session.id, session.qrToken!);
+    expect(again.status).toBe(409);
+    expect(again.body.error).toMatch(/already marked yourself absent/);
+
+    const { body } = await agent.get(`/attend/${session.id}`).query({ t: session.qrToken! }).expect(200);
+    expect(body).toMatchObject({ canCheckIn: false, record: { status: "PENDING", reportedPresent: false } });
+  });
+
+  it("only works inside the check-in window", async () => {
+    const { agent } = await createPlayerUser();
+    const session = await createSession(60);
+    expect((await markAbsent(agent, session.id, session.qrToken!)).status).toBe(409);
+  });
+
+  it("lets an admin mark the player present if they turn up after all", async () => {
+    const admin = await createAdmin();
+    const { agent, player } = await createPlayerUser();
+    const session = await createSession(-10);
+    const { body } = await markAbsent(agent, session.id, session.qrToken!).expect(201);
+    await admin.patch(`/attendance/${body.record.id}`).send({ status: "APPROVED" }).expect(200);
+
+    const res = await admin.post(`/sessions/${session.id}/attendance`).send({ playerId: player.id, status: "APPROVED" }).expect(200);
+    expect(res.body.status).toBe("APPROVED");
+  });
+});
+
 describe("GET /attend/:sessionId (scan preview)", () => {
   it("shows the session without checking in, then reflects the confirmed check-in", async () => {
     const { agent, player } = await createPlayerUser();

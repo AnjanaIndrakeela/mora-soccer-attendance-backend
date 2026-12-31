@@ -89,7 +89,12 @@ export const sessionListQuery = z.object({
   status: z.enum(["SCHEDULED", "ACTIVE", "ENDED", "FINALIZED"]).optional(),
 });
 export const attendPreviewQuery = z.object({ t: z.string().min(1, "This QR code is missing its check-in code") });
-export const attendSchema = z.object({ sessionId: z.string().min(1), token: z.string().min(1) });
+export const attendSchema = z.object({
+  sessionId: z.string().min(1),
+  token: z.string().min(1),
+  /** false when the player reports they are absent. */
+  present: z.boolean().default(true),
+});
 export const googleFormAttendanceSchema = z.object({
   formId: z.string().min(1),
   responseId: z.string().min(1),
