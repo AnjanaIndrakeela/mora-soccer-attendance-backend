@@ -388,13 +388,16 @@ async function checkInState(user: CheckInUser, sessionId: string, token: string)
   const record = player
     ? await prisma.attendanceRecord.findUnique({
         where: { sessionId_playerId: { sessionId, playerId: player.id } },
-        select: { id: true, status: true, scannedAt: true },
+        select: { id: true, status: true, scannedAt: true, reportedPresent: true },
       })
     : null;
 
   const status = effectiveStatus(session);
   let blocked: { status: 400 | 409; message: string } | null = null;
-  if (record) blocked = { status: 409, message: "You have already checked in to this session" };
+  if (record) {
+    const message = record.reportedPresent === false ? "You have already marked yourself absent for this session" : "You have already checked in to this session";
+    blocked = { status: 409, message };
+  }
   else if (status === "ENDED" || status === "FINALIZED") blocked = { status: 409, message: "This session has ended" };
   else if (status !== "ACTIVE") blocked = { status: 409, message: "Check-in for this session hasn't opened yet" };
   else if (!player) blocked = { status: 400, message: "Your account is not linked to a player" };
@@ -415,15 +418,15 @@ export async function getCheckInPreview(user: CheckInUser, sessionId: string, to
   return { session, player, record, canCheckIn: !blocked, reason: blocked?.message ?? null };
 }
 
-/** Player confirms participation after scanning the QR code. The record waits for admin approval. */
-export async function attend(user: CheckInUser, sessionId: string, token: string) {
+/** Player confirms participation, or reports being absent, from the QR page. The record waits for approval either way. */
+export async function attend(user: CheckInUser, sessionId: string, token: string, present: boolean) {
   const { session, player, blocked } = await checkInState(user, sessionId, token);
   if (blocked) throw new HttpError(blocked.status, blocked.message);
 
   const [record] = await prisma.$transaction([
     prisma.attendanceRecord.create({
-      data: { sessionId, playerId: user.playerId!, status: "PENDING", scannedAt: new Date() },
-      select: { id: true, status: true, scannedAt: true },
+      data: { sessionId, playerId: user.playerId!, status: "PENDING", reportedPresent: present, scannedAt: new Date() },
+      select: { id: true, status: true, scannedAt: true, reportedPresent: true },
     }),
     prisma.session.updateMany({ where: { id: sessionId, status: "SCHEDULED" }, data: { status: "ACTIVE" } }),
   ]);

@@ -89,7 +89,7 @@ export async function attendPreview(req: Request<{ sessionId: string }>, res: Re
 }
 
 export async function attend(req: Request, res: Response) {
-  res.status(201).json(await sessionService.attend(currentUser(req), req.body.sessionId, req.body.token));
+  res.status(201).json(await sessionService.attend(currentUser(req), req.body.sessionId, req.body.token, req.body.present));
 }
 
 export async function googleFormWebhook(req: Request, res: Response) {
